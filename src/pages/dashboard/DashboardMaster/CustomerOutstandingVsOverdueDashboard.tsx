@@ -54,47 +54,7 @@ const ERP_FONT_SANS = "'Geist', sans-serif";
 const PAGE_SIZE = 30;
 const TABLE_SCROLL_MAX_HEIGHT = "min(68vh, 720px)";
 
-type DrawerDetailMode =
-  | { type: "customerLocal"; row: CustomerOutstandingVsOverdueItem }
-  | { type: "salesperson"; salespersonName: string };
-
-function drawerResponseFromClickedRow(
-  row: CustomerOutstandingVsOverdueItem,
-  pageResponse: CustomerOutstandingVsOverdueResponse | null
-): CustomerOutstandingVsOverdueResponse {
-  if (pageResponse) {
-    return {
-      ...pageResponse,
-      data: [row],
-      total: 1,
-      index: 0,
-      limit: PAGE_SIZE,
-    };
-  }
-  return {
-    success: true,
-    message: "",
-    as_of: "",
-    summary: {
-      total_outstanding: String(row.outstanding ?? 0),
-      total_overdue: String(row.overdue ?? 0),
-      total_outstanding_percentage: "0",
-      total_overdue_percentage: "0",
-      open_invoices: 0,
-      customer_count: 1,
-      currency: "INR",
-      days_1_30: String(row.days_1_30 ?? 0),
-      days_31_60: String(row.days_31_60 ?? 0),
-      days_61_90: String(row.days_61_90 ?? row.days_61_plus ?? 0),
-      days_90_180: String(row.days_90_180 ?? 0),
-      days_180_plus: String(row.days_180_plus ?? 0),
-    },
-    data: [row],
-    total: 1,
-    index: 0,
-    limit: PAGE_SIZE,
-  };
-}
+type DrawerDetailMode = { type: "salesperson"; salespersonName: string };
 
 type RouteState = {
   company?: string | null;
@@ -233,9 +193,26 @@ const col = {
   risk: { width: "7%", minWidth: 56 } as const,
 };
 
+/** Pixel width used as `left` offset so Customer/Salesperson sticks beside Send on horizontal scroll. */
+const STICKY_SEND_COL_WIDTH = 52;
+
+const stickySendCol = (bg: string, zIndex: number) => ({
+  position: "sticky" as const,
+  left: 0,
+  zIndex,
+  background: bg,
+});
+
+const stickyCustomerCol = (bg: string, zIndex: number) => ({
+  position: "sticky" as const,
+  left: STICKY_SEND_COL_WIDTH,
+  zIndex,
+  background: bg,
+  boxShadow: "4px 0 8px -4px rgba(15, 23, 42, 0.12)",
+});
+
 /** Match `ConversionByRepCustomerwiseEnquiryList` "Enquiries & Quotations" table. */
 const OSTD_LIST_INK = "#0f172a";
-const OSTD_LIST_INK4 = "#94a3b8";
 const OSTD_LIST_LINE = "#e2e8f0";
 const OSTD_LIST_HEAD_BG = "#f8fafc";
 
@@ -410,21 +387,6 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     setDrawerTitle("");
   }, []);
 
-  const openDrawerForCustomer = useCallback(
-    (row: CustomerOutstandingVsOverdueItem) => {
-      const name = (row.customer_name || "").trim();
-      if (!name) return;
-      setDrawerTitle(name);
-      setDrawerError(null);
-      setDrawerDetailMode({ type: "customerLocal", row });
-      setDrawerIndex(0);
-      setDrawerLoading(false);
-      setDrawerResponse(drawerResponseFromClickedRow(row, response));
-      setDrawerOpened(true);
-    },
-    [response]
-  );
-
   const openDrawerForSalesperson = useCallback((row: CustomerOutstandingVsOverdueItem) => {
     const sp = (row.salesperson || "").trim();
     if (!sp) return;
@@ -438,23 +400,17 @@ export default function CustomerOutstandingVsOverdueDashboard() {
 
   useEffect(() => {
     if (!drawerOpened || !drawerDetailMode) return;
-    if (drawerDetailMode.type === "customerLocal") return;
 
     let cancelled = false;
     (async () => {
       setDrawerLoading(true);
       setDrawerError(null);
       try {
-        const common = {
+        // Salesperson drill-down: company + display_currency + salesperson:true + salesman only.
+        const data = await getCustomerOutstandingVsOverdueData({
           company,
           index: drawerIndex,
           limit: PAGE_SIZE,
-          ...(filters.location && { location: filters.location }),
-          ...(filters.risk && { risk: filters.risk }),
-          ...(committedSearch?.trim() && { search: committedSearch.trim() }),
-        };
-        const data = await getCustomerOutstandingVsOverdueData({
-          ...common,
           salesperson: true,
           salesman: drawerDetailMode.salespersonName,
         });
@@ -477,26 +433,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     drawerDetailMode,
     drawerIndex,
     company,
-    filters.location,
-    filters.risk,
-    committedSearch,
     displayCurrencyMode,
   ]);
-
-  // Keep customer drawer amounts in sync when parent table refetches (e.g. currency toggle).
-  useEffect(() => {
-    if (!drawerOpened || !drawerDetailMode || drawerDetailMode.type !== "customerLocal") {
-      return;
-    }
-    const name = (drawerDetailMode.row.customer_name || "").trim().toLowerCase();
-    if (!name || !response?.data?.length) return;
-    const fresh =
-      response.data.find(
-        (r) => (r.customer_name || "").trim().toLowerCase() === name,
-      ) ?? drawerDetailMode.row;
-    setDrawerDetailMode({ type: "customerLocal", row: fresh });
-    setDrawerResponse(drawerResponseFromClickedRow(fresh, response));
-  }, [response, drawerOpened, displayCurrencyMode]);
 
   useEffect(() => {
     void fetchData();
@@ -878,7 +816,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     lts="0.04em"
                     style={{
                       ...col.send,
-                      background: OSTD_LIST_HEAD_BG,
+                      ...stickySendCol(OSTD_LIST_HEAD_BG, 4),
                       padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
                     }}
@@ -895,7 +833,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     lts="0.04em"
                     style={{
                       ...col.customer,
-                      background: OSTD_LIST_HEAD_BG,
+                      ...stickyCustomerCol(OSTD_LIST_HEAD_BG, 4),
                       padding: "10px 12px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
                     }}
@@ -1127,6 +1065,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                       (days90_180 > 0 || days180_plus > 0) &&
                       (riskUpper === "HIGH" || riskUpper === "MEDIUM");
                     const rp = riskPillStyle(row.risk);
+                    const salespersonCustomerCount = toNumber(row.customer_count);
+                    const salespersonCustomerLabel =
+                      salespersonCustomerCount > 0
+                        ? `${formatCount(salespersonCustomerCount)} customer${
+                            salespersonCustomerCount === 1 ? "" : "s"
+                          }`
+                        : row.customer_name?.trim() || "—";
                     return (
                       <Table.Tr key={`${row.customer_code}-${row.sno}`}>
                         <Table.Td
@@ -1134,6 +1079,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                           style={{
                             ...ostdListTd(),
                             ...col.send,
+                            ...stickySendCol("#fff", 1),
                             padding: "11px 8px",
                           }}
                         >
@@ -1153,6 +1099,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                           style={{
                             ...ostdListTd({ verticalAlign: "top", padding: "11px 12px" }),
                             ...col.customer,
+                            ...stickyCustomerCol("#fff", 1),
                           }}
                         >
                           {aggregateBySalespersonList ? (
@@ -1178,7 +1125,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                 </UnstyledButton>
                                 <UnstyledButton
                                   type="button"
-                                  onClick={() => void openDrawerForCustomer(row)}
+                                  onClick={() => void openDrawerForSalesperson(row)}
                                   style={{
                                     textAlign: "left",
                                     width: "100%",
@@ -1192,7 +1139,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                     lineClamp={1}
                                     style={{ wordBreak: "break-word" }}
                                   >
-                                    {row.customer_name || "—"}
+                                    {salespersonCustomerLabel}
                                   </Text>
                                 </UnstyledButton>
                               </Stack>
@@ -1667,27 +1614,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                     </Tooltip>
                                   </Table.Td>
                                   <Table.Td style={{ ...col.customer, verticalAlign: "top" }}>
-                                    <Stack gap={0} style={{ minWidth: 0 }}>
-                                      <Text
-                                        {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
-                                        lineClamp={2}
-                                        style={{ wordBreak: "break-word" }}
-                                      >
-                                        {drow.customer_name}
-                                      </Text>
-                                      {drawerDetailMode?.type !== "salesperson" &&
-                                      drow.salesperson?.trim() ? (
-                                        <Text
-                                          fz={10.5}
-                                          c={OSTD_LIST_INK4}
-                                          mt={1}
-                                          lh={1.3}
-                                          lineClamp={1}
-                                        >
-                                          {drow.salesperson}
-                                        </Text>
-                                      ) : null}
-                                    </Stack>
+                                    <Text
+                                      {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
+                                      lineClamp={2}
+                                      style={{ wordBreak: "break-word" }}
+                                    >
+                                      {drow.customer_name}
+                                    </Text>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.creditDays, whiteSpace: "nowrap" }}>
                                     <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
@@ -1787,7 +1720,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
               )}
             </Stack>
           </ScrollArea>
-          {drawerResponse && !drawerError && drawerDetailMode?.type !== "customerLocal" ? (
+          {drawerResponse && !drawerError && drawerDetailMode ? (
             <Box
               px={20}
               py={14}

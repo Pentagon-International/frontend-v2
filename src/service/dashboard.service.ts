@@ -210,6 +210,8 @@ export interface CustomerOutstandingVsOverdueItem {
   dso_days?: string | number;
   risk: "LOW" | "MEDIUM" | "HIGH" | string;
   open_line_count: number;
+  /** Present on salesperson-aggregated rows (`salesperson: true` list). */
+  customer_count?: number | string;
 }
 
 export interface CustomerOutstandingVsOverdueSummary {
