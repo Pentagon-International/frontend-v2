@@ -142,6 +142,52 @@ function resolveBookingCustomerService(booking: Record<string, unknown>): string
   ).trim();
 }
 
+/**
+ * Billing customer for house payloads from IMPORT/EXPORT booking.
+ * Prefer booking billing_* ; fall back to main customer when billing FK empty.
+ * Code is UI/select value; id + name are what job-create API persists.
+ */
+function resolveBillingCustomerFromBooking(booking: Record<string, unknown>): {
+  billing_customer_id: number | null;
+  billing_customer_code: string;
+  billing_customer_name: string;
+  billing_customer_address: string;
+  billing_customer_email: string;
+} {
+  const hasBilling =
+    booking.billing_customer_id != null &&
+    String(booking.billing_customer_id).trim() !== "";
+  const idRaw = hasBilling
+    ? booking.billing_customer_id
+    : booking.customer_id;
+  const idNum = idRaw != null && String(idRaw).trim() !== "" ? Number(idRaw) : null;
+  return {
+    billing_customer_id:
+      idNum != null && Number.isFinite(idNum) ? idNum : null,
+    billing_customer_code: String(
+      (hasBilling
+        ? booking.billing_customer_code_read ?? booking.billing_customer_code
+        : booking.customer_code_read ?? booking.customer_code) ?? "",
+    ).trim(),
+    billing_customer_name: String(
+      (hasBilling
+        ? booking.billing_customer_name
+        : booking.customer_name) ?? "",
+    ).trim(),
+    billing_customer_address: String(
+      (hasBilling
+        ? booking.billing_customer_address ||
+          booking.billing_customer_address_text
+        : booking.customer_address || booking.customer_address_text) ?? "",
+    ).trim(),
+    billing_customer_email: String(
+      (hasBilling
+        ? booking.billing_customer_email
+        : booking.customer_email) ?? "",
+    ).trim(),
+  };
+}
+
 /** Master reference from booking (MAWB / MBL). */
 function resolveBookingMasterNumber(booking: Record<string, unknown>): string {
   return String(
@@ -1372,16 +1418,7 @@ function buildAirHousing(
     forwarder_name: booking.forwarder_name || "",
     forwarder_address: booking.forwarder_address || "",
     forwarder_email: booking.forwarder_email || "",
-    billing_customer_id:
-      booking.billing_customer_id != null
-        ? Number(booking.billing_customer_id)
-        : null,
-    billing_customer_name: booking.billing_customer_name || "",
-    billing_customer_address:
-      booking.billing_customer_address ||
-      booking.billing_customer_address_text ||
-      "",
-    billing_customer_email: booking.billing_customer_email || "",
+    ...resolveBillingCustomerFromBooking(booking),
     shipper_name: booking.shipper_name || booking.customer_name || "",
     shipper_address: booking.shipper_address || "",
     shipper_email: booking.shipper_email || "",
@@ -1443,16 +1480,7 @@ function buildOceanHousing(
     forwarder_name: booking.forwarder_name || "",
     forwarder_address: booking.forwarder_address || "",
     forwarder_email: booking.forwarder_email || "",
-    billing_customer_id:
-      booking.billing_customer_id != null
-        ? Number(booking.billing_customer_id)
-        : null,
-    billing_customer_name: booking.billing_customer_name || "",
-    billing_customer_address:
-      booking.billing_customer_address ||
-      booking.billing_customer_address_text ||
-      "",
-    billing_customer_email: booking.billing_customer_email || "",
+    ...resolveBillingCustomerFromBooking(booking),
     shipper_name: booking.shipper_name || booking.customer_name || "",
     shipper_address: booking.shipper_address || "",
     shipper_email: booking.shipper_email || "",

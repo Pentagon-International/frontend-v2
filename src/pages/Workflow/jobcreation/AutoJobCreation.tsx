@@ -187,7 +187,11 @@ interface HousingDetail {
   routed?: string;
   routed_by?: string;
   billing_customer_id?: number | null;
+  /** CustomerMaster.customer_code — Preview select value (stripped before job-create) */
+  billing_customer_code?: string;
   billing_customer_name?: string;
+  billing_customer_address?: string;
+  billing_customer_email?: string;
   cargo_mode?: string;
   hs_code?: string;
   marks_no?: string;
@@ -1712,6 +1716,7 @@ const PayloadFormBody: FC<{
     idx: number,
     field: keyof HousingDetail,
     val: string,
+    extra?: Partial<HousingDetail>,
   ) => void;
   onHousingBookingChange?: (
     idx: number,
@@ -2448,44 +2453,57 @@ const PayloadFormBody: FC<{
                         dropdownZIndex={400}
                         minSearchLength={1}
                         returnOriginalData
-                        value={
-                          hd.billing_customer_id != null
-                            ? String(hd.billing_customer_id)
-                            : null
-                        }
+                        value={hd.billing_customer_code || null}
                         displayValue={hd.billing_customer_name || undefined}
                         displayFormat={(item: Record<string, unknown>) => ({
-                          value: String(item.id ?? ""),
+                          value: String(item.customer_code ?? ""),
                           label: String(item.customer_name ?? ""),
                         })}
                         onChange={(value, selected, original) => {
+                          const orig = original as
+                            | Record<string, unknown>
+                            | undefined;
+                          const code = value ? String(value) : "";
+                          const idRaw = orig?.id;
                           const id =
-                            original &&
-                            (original as Record<string, unknown>).id != null
-                              ? Number(
-                                  (original as Record<string, unknown>).id,
-                                )
-                              : value
-                                ? Number(value)
-                                : null;
-                          const name =
-                            selected?.label ||
-                            String(
-                              (original as Record<string, unknown> | undefined)
-                                ?.customer_name || "",
-                            ) ||
-                            "";
+                            idRaw != null && String(idRaw).trim() !== ""
+                              ? Number(idRaw)
+                              : null;
+                          const name = code
+                            ? selected?.label ||
+                              String(orig?.customer_name || "") ||
+                              ""
+                            : "";
+                          const addrData = Array.isArray(orig?.addresses_data)
+                            ? (orig.addresses_data as Array<{
+                                address?: string;
+                                email?: string;
+                                address_type?: string;
+                              }>)
+                            : [];
+                          const primary =
+                            addrData.find(
+                              (a) =>
+                                String(a.address_type || "").toUpperCase() ===
+                                "PRIMARY",
+                            ) || addrData[0];
                           onHousingFieldChange(
                             idx,
-                            "billing_customer_id" as keyof HousingDetail,
-                            id != null && Number.isFinite(id)
-                              ? String(id)
-                              : "",
-                          );
-                          onHousingFieldChange(
-                            idx,
-                            "billing_customer_name",
-                            value ? name : "",
+                            "billing_customer_code",
+                            code,
+                            {
+                              billing_customer_id:
+                                id != null && Number.isFinite(id) ? id : null,
+                              billing_customer_name: name,
+                              billing_customer_address: primary?.address
+                                ? String(primary.address)
+                                : "",
+                              billing_customer_email: primary?.email
+                                ? String(primary.email)
+                                : code
+                                  ? String(orig?.email || "")
+                                  : "",
+                            },
                           );
                         }}
                       />
@@ -3296,7 +3314,12 @@ const PayloadModal: FC<PayloadModalProps> = ({
   }, []);
 
   const onHousingFieldChange = useCallback(
-    (idx: number, field: keyof HousingDetail, val: string) => {
+    (
+      idx: number,
+      field: keyof HousingDetail,
+      val: string,
+      extra?: Partial<HousingDetail>,
+    ) => {
       setIsDirty(true);
       setEditData((prev) => {
         const housing = Array.isArray(prev.housing_details)
@@ -3308,9 +3331,16 @@ const PayloadModal: FC<PayloadModalProps> = ({
             ...housing[idx],
             billing_customer_id:
               id != null && Number.isFinite(id) ? id : null,
+            ...extra,
+          };
+        } else if (field === "billing_customer_code") {
+          housing[idx] = {
+            ...housing[idx],
+            billing_customer_code: val,
+            ...extra,
           };
         } else {
-          housing[idx] = { ...housing[idx], [field]: val };
+          housing[idx] = { ...housing[idx], [field]: val, ...extra };
         }
         return { ...prev, housing_details: housing };
       });
@@ -3612,7 +3642,8 @@ const PayloadModal: FC<PayloadModalProps> = ({
   const savePayload = async () => {
     setSaving(true);
     try {
-      // Re-merge linked bookings so charges stay exclusive (booking XOR extract)
+      // Keep Preview house fields (incl. billing). Only refresh exclusive charges
+      // from linked booking — do not rebuild from extract snapshot.
       const housing = Array.isArray(editData.housing_details)
         ? [...(editData.housing_details as HousingDetail[])]
         : [];
@@ -3622,11 +3653,13 @@ const PayloadModal: FC<PayloadModalProps> = ({
         try {
           const full = await fetchFullImportBookingById(Number(bid));
           if (!full) continue;
-          const base =
-            extractHousingRef.current?.[i] ??
-            housing[i] ??
-            ({} as HousingDetail);
-          housing[i] = applyBookingMergeToHouse(base, full);
+          const merged = applyBookingMergeToHouse(housing[i], full);
+          housing[i] = {
+            ...housing[i],
+            mbl_charges: merged.mbl_charges,
+            booking_id: merged.booking_id,
+            booking_shipment_code: merged.booking_shipment_code,
+          };
         } catch {
           // keep existing house on fetch failure
         }
