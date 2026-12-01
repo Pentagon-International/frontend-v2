@@ -17,6 +17,7 @@ import {
   Text,
   Textarea,
   TextInput,
+  Tooltip,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useDisclosure } from "@mantine/hooks";
@@ -274,6 +275,17 @@ function parseGstBreakupAmount(value: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+type ChargeGstKind = "IGST" | "CGST" | "SGST";
+
+function resolvePrqGstKind(chargeName: unknown): ChargeGstKind | null {
+  const name = String(chargeName ?? "").trim().toUpperCase();
+  if (!name) return null;
+  if (name === "IGST" || name.includes("INTEGRATED GOODS")) return "IGST";
+  if (name === "CGST" || name.includes("CENTRAL GOODS")) return "CGST";
+  if (name === "SGST" || name.includes("STATE GOODS")) return "SGST";
+  return null;
+}
+
 /** GST/tax rows from Calculate GST or API (CGST/SGST/IGST) — no qty/amt-unit drivers. */
 function isChargeTaxRow(charge: {
   is_tax_row?: boolean;
@@ -293,6 +305,7 @@ function isChargeTaxRow(charge: {
     return true;
   }
   const name = String(charge.charge_name ?? "").trim();
+  if (resolvePrqGstKind(name) != null) return true;
   return /^(c\s*gst|s\s*gst|i\s*gst|cgst|sgst|igst)\b/i.test(name);
 }
 
@@ -301,10 +314,16 @@ function isChargeTdsRow(charge: {
   is_tds_calcualted_record?: unknown;
   is_tds_calculated_record?: unknown;
   charge_id?: number | null;
-  account_code?: string;
-  charge_name?: string;
+  account_code?: string | null;
+  charge_name?: string | null;
+  tax_code?: string | null;
+  unit_code?: string | null;
+  no_of_unit?: number | null;
+  amount_per_unit?: number | null;
 }): boolean {
   if (charge.is_tds_row === true) return true;
+  // Direct-account / charge-master operational rows are explicitly non-TDS.
+  if (charge.is_tds_row === false) return false;
   const raw =
     charge.is_tds_calcualted_record ?? charge.is_tds_calculated_record;
   if (raw === true || raw === 1) return true;
@@ -315,7 +334,18 @@ function isChargeTdsRow(charge: {
   if (normalized === "true" || normalized === "1" || normalized === "yes") {
     return true;
   }
-  // API often omits TDS flags; treat account-only rows as TDS.
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  // Account + SAC / qty / amt-unit rows are operational charges, not TDS ledger.
+  // (Same idea as Supplier Invoice: do not treat direct-account entries as TDS.)
+  if (String(charge.tax_code ?? "").trim() !== "") return false;
+  if (String(charge.unit_code ?? "").trim() !== "") return false;
+  if (charge.no_of_unit != null && Number(charge.no_of_unit) > 0) return false;
+  if (charge.amount_per_unit != null && Number(charge.amount_per_unit) > 0) {
+    return false;
+  }
+  // API often omits TDS flags; treat bare account-only ledger rows as TDS.
   return isPrqTdsChargeRow({
     charge_id: charge.charge_id,
     account_code: charge.account_code,
@@ -323,7 +353,66 @@ function isChargeTdsRow(charge: {
   });
 }
 
-/** A real service charge is required to create or update a PRQ. GST/TDS rows do not count. */
+/** Charge-master or direct-account operational row (excludes GST/TDS ledger). */
+function isPrqOperationalChargeRow(charge: {
+  is_tax_row?: boolean;
+  is_tds_row?: boolean;
+  is_tds_calcualted_record?: unknown;
+  is_tds_calculated_record?: unknown;
+  charge_id?: number | null;
+  account_id?: number | null;
+  account_code?: string;
+  account_name?: string;
+  charge_name?: string;
+  charge_code?: string;
+  tax_code?: string;
+  unit_code?: string;
+  no_of_unit?: number | null;
+  amount_per_unit?: number | null;
+}): boolean {
+  if (isChargeTaxRow(charge) || isChargeTdsRow(charge)) return false;
+  if (charge.charge_id != null) return true;
+  return (
+    charge.account_id != null ||
+    String(charge.account_code ?? "").trim() !== "" ||
+    String(charge.account_name ?? "").trim() !== ""
+  );
+}
+
+/** True when same-row GST or GST ChargeMaster rows are already present. */
+function chargesHaveManualGstApplied(
+  charges: Array<{
+    is_tax_row?: boolean;
+    charge_code?: string | null;
+    charge_name?: string | null;
+    is_tds_row?: boolean;
+    is_tds_calcualted_record?: unknown;
+    is_tds_calculated_record?: unknown;
+    charge_id?: number | null;
+    account_code?: string;
+    cgst?: number | null;
+    sgst?: number | null;
+    igst?: number | null;
+    cgst_rate?: number | null;
+    sgst_rate?: number | null;
+    igst_rate?: number | null;
+  }>,
+): boolean {
+  return charges.some((c) => {
+    if (isChargeTaxRow(c)) return true;
+    if (isChargeTdsRow(c)) return false;
+    return (
+      (Number(c.cgst) || 0) > 0 ||
+      (Number(c.sgst) || 0) > 0 ||
+      (Number(c.igst) || 0) > 0 ||
+      (Number(c.cgst_rate) || 0) > 0 ||
+      (Number(c.sgst_rate) || 0) > 0 ||
+      (Number(c.igst_rate) || 0) > 0
+    );
+  });
+}
+
+/** A real service/direct-account charge is required to create or update a PRQ. GST/TDS rows do not count. */
 function hasBillablePaymentRequestCharge(
   charges:
     | Array<{
@@ -332,15 +421,29 @@ function hasBillablePaymentRequestCharge(
         is_tds_calcualted_record?: unknown;
         is_tds_calculated_record?: unknown;
         charge_id?: number | null;
+        account_id?: number | null;
         account_code?: string;
+        account_name?: string;
         charge_name?: string;
+        charge_code?: string;
+        tax_code?: string;
+        unit_code?: string;
+        no_of_unit?: number | null;
+        amount_per_unit?: number | null;
       }>
     | null
     | undefined,
 ): boolean {
-  return (charges ?? []).some(
-    (c) => c.charge_id != null && !isChargeTaxRow(c) && !isChargeTdsRow(c),
-  );
+  return (charges ?? []).some((c) => isPrqOperationalChargeRow(c));
+}
+
+/** Patch one charge row without N separate setFieldValue calls (keeps typing snappy). */
+function patchPrqChargeRow<T extends object>(
+  charges: T[],
+  index: number,
+  patch: Partial<T>,
+): T[] {
+  return charges.map((c, i) => (i === index ? { ...c, ...patch } : c));
 }
 
 /** Amount = qty × amt/unit; local = amount × ROE. TDS/GST rows keep amount and only recalc local. */
@@ -354,13 +457,30 @@ function recalculatePrqChargeRowAmounts(charge: {
   is_tax_row?: boolean;
   charge_id?: number | null;
   charge_code?: string;
-  account_code?: string;
-  charge_name?: string;
+  account_code?: string | null;
+  account_id?: number | null;
+  charge_name?: string | null;
+  tax_code?: string | null;
+  unit_code?: string | null;
   is_tds_calcualted_record?: unknown;
   is_tds_calculated_record?: unknown;
   currency?: string;
   currency_id?: string;
 }): { amount: number | null; amount_in_local: number | null } {
+  const { amount: calcAmount } = recalculatePrqChargeAmounts(charge);
+  // Always prefer qty × amt/unit when drivers are present. Direct-account rows
+  // can look like TDS via isPrqTdsChargeRow (no charge_id + account_code) and
+  // must still calculate Amount / Local Amount.
+  if (calcAmount != null) {
+    const roe =
+      charge.roe != null && Number.isFinite(Number(charge.roe))
+        ? Number(charge.roe)
+        : null;
+    const amount_in_local =
+      roe != null && roe > 0 ? clampAmount(calcAmount * roe) : null;
+    return { amount: calcAmount, amount_in_local };
+  }
+
   if (isChargeTdsRow(charge) || isChargeTaxRow(charge)) {
     const amount = charge.amount ?? null;
     const roe = charge.roe;
@@ -371,11 +491,10 @@ function recalculatePrqChargeRowAmounts(charge: {
     return { amount, amount_in_local };
   }
 
-  const { amount: calcAmount } = recalculatePrqChargeAmounts(charge);
   // Prefer qty × amt/unit. Keep API/prefill amount only when drivers are incomplete
   // (edit load). Never keep stale local without a valid ROE — integration often
   // copies currency amount into local when ROE was never applied.
-  const amount = calcAmount ?? charge.amount ?? null;
+  const amount = charge.amount ?? null;
   const roe =
     charge.roe != null && Number.isFinite(Number(charge.roe))
       ? Number(charge.roe)
@@ -390,9 +509,8 @@ function collectBillableChargeCompletenessErrors(
 ): Record<number, Record<string, string>> {
   const next: Record<number, Record<string, string>> = {};
   (charges ?? []).forEach((charge, index) => {
-    if (charge.charge_id == null) return;
-    // TDS rows are system-calculated; GST/tax rows must still have Local Amount.
-    if (isChargeTdsRow(charge)) return;
+    // Charge-master or direct-account operational rows; skip GST/TDS ledger.
+    if (!isPrqOperationalChargeRow(charge)) return;
     const rowErrors = getPrqChargeRowCompletenessErrors(charge);
     if (Object.keys(rowErrors).length > 0) {
       next[index] = rowErrors;
@@ -430,8 +548,7 @@ function collectBillableChargeCurrencyErrors(
   const errors: Record<number, Record<string, string>> = {};
   let toast: string | null = null;
   (charges ?? []).forEach((charge, index) => {
-    if (charge.charge_id == null) return;
-    if (isChargeTaxRow(charge) || isChargeTdsRow(charge)) return;
+    if (!isPrqOperationalChargeRow(charge)) return;
     const currencyCode = resolveCode(charge);
     const hasCurrency = Boolean(
       currencyCode || String(charge.currency_id ?? "").trim(),
@@ -467,8 +584,7 @@ function collectBillableChargeRoeErrors(
   const errors: Record<number, Record<string, string>> = {};
   let toast: string | null = null;
   (charges ?? []).forEach((charge, index) => {
-    if (charge.charge_id == null) return;
-    if (isChargeTaxRow(charge) || isChargeTdsRow(charge)) return;
+    if (!isPrqOperationalChargeRow(charge)) return;
     const currencyCode = resolveCode(charge);
     const hasCurrency = Boolean(
       currencyCode || String(charge.currency_id ?? "").trim(),
@@ -1127,8 +1243,11 @@ async function enrichPrqChargesWithSameRowGst(
       if (isChargeTaxRow(c) || isChargeTdsRow(c)) {
         return { ...c, ...PRQ_EMPTY_SAME_ROW_GST };
       }
+      // Direct-account + SAC rows are taxable like charge-master rows (SI parity).
+      // Do not require charge_id — that skipped same-row CGST/SGST/IGST for
+      // account-only expenses even when SAC and local amount were present.
       const sac = String(c.tax_code ?? "").trim();
-      if (!sac || c.charge_id == null) {
+      if (!sac) {
         return { ...c, ...PRQ_EMPTY_SAME_ROW_GST };
       }
       const local = clampAmount(c.amount_in_local ?? 0) ?? 0;
@@ -1195,6 +1314,16 @@ function formatPaymentRequestDate(d: Date | null): string | null {
 function mapPaymentRequestChargeToPayload(
   c: ChargeItem,
 ): Record<string, unknown> {
+  const sac = String(c.tax_code ?? "").trim();
+  // Ops row + empty SAC (or cleared GST after Agent toggle): send null (Decimal)
+  // so partial update clears stale same-row GST. Omitting leaves old values in DB.
+  const clearSameRowGst =
+    !isChargeTaxRow(c) && !isChargeTdsRow(c) && sac === "";
+  const gstPayload = (value: number | null | undefined): number | null => {
+    if (clearSameRowGst || value == null) return null;
+    return formatPaymentRequestPayloadAmount(value) ?? null;
+  };
+
   return {
     ...(c.id != null ? { id: c.id } : {}),
     charge_id: c.charge_id != null ? Number(c.charge_id) : undefined,
@@ -1220,13 +1349,14 @@ function mapPaymentRequestChargeToPayload(
     amount_per_unit: formatPaymentRequestPayloadAmount(c.amount_per_unit),
     amount: formatPaymentRequestPayloadAmount(c.amount),
     local_amount: formatPaymentRequestPayloadAmount(c.amount_in_local),
-    sac_code: c.tax_code ?? "",
-    igst: formatPaymentRequestPayloadAmount(c.igst),
-    cgst: formatPaymentRequestPayloadAmount(c.cgst),
-    sgst: formatPaymentRequestPayloadAmount(c.sgst),
-    igst_rate: formatPaymentRequestPayloadAmount(c.igst_rate),
-    cgst_rate: formatPaymentRequestPayloadAmount(c.cgst_rate),
-    sgst_rate: formatPaymentRequestPayloadAmount(c.sgst_rate),
+    // String field: "" clears SAC.
+    sac_code: sac,
+    igst: gstPayload(c.igst),
+    cgst: gstPayload(c.cgst),
+    sgst: gstPayload(c.sgst),
+    igst_rate: gstPayload(c.igst_rate),
+    cgst_rate: gstPayload(c.cgst_rate),
+    sgst_rate: gstPayload(c.sgst_rate),
   };
 }
 
@@ -1281,6 +1411,12 @@ function mapApiChargeToChargeItem(
     is_tds_row: isChargeTdsRow({
       ...c,
       is_tds_row: (c as { is_tds_row?: boolean }).is_tds_row,
+      // Use form-mapped field names so direct-account rows are not misclassified.
+      tax_code: c.sac_code ?? "",
+      unit_code: c.unit_code ?? "",
+      no_of_unit: c.no_of_unit != null ? Number(c.no_of_unit) : null,
+      amount_per_unit:
+        c.amount_per_unit != null ? Number(c.amount_per_unit) : null,
     }),
     is_tds_calcualted_record: c.is_tds_calcualted_record,
     is_tds_calculated_record: c.is_tds_calculated_record,
@@ -1410,6 +1546,8 @@ function PaymentRequest() {
   const shouldRejectRef = useRef(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  /** India: same-row GST cols + GST ChargeMaster rows only after Calculate GST (or edit load). */
+  const [gstApplied, setGstApplied] = useState(false);
   const [sacCodeLoadingByIndex, setSacCodeLoadingByIndex] = useState<
     Record<number, boolean>
   >({});
@@ -1477,7 +1615,6 @@ function PaymentRequest() {
   );
   /** India GST calc / charge cols / tax tab — off for Unregistered. */
   const showGstTax = isIndiaUser && !vendorGstUnregistered;
-  const showTaxTab = showGstTax;
 
   // isUpdate: driven by saveResponse.id OR requestId in URL
   const isUpdate =
@@ -1533,7 +1670,7 @@ function PaymentRequest() {
       staleTime: Infinity,
     });
 
-  const { data: sacCodes = [] } = useQuery({
+  const { data: sacCodeRecords = [] } = useQuery({
     queryKey: ["gstSacMasterFilter", "payment-request"],
     queryFn: async () => {
       try {
@@ -1560,13 +1697,24 @@ function PaymentRequest() {
             .data as unknown[];
         }
 
-        const list = rows as Array<{ sac_code?: unknown }>;
-        return list
-          .map((r) => String(r?.sac_code ?? "").trim())
-          .filter(Boolean);
+        const list = rows as Array<{
+          sac_code?: unknown;
+          sac_name?: unknown;
+        }>;
+        const byCode = new Map<string, string>();
+        for (const r of list) {
+          const code = String(r?.sac_code ?? "").trim();
+          if (!code || byCode.has(code)) continue;
+          const name = String(r?.sac_name ?? "").trim();
+          byCode.set(code, name ? `${code} (${name})` : code);
+        }
+        return Array.from(byCode.entries()).map(([value, label]) => ({
+          value,
+          label,
+        }));
       } catch (e) {
         console.error("Error fetching SAC master:", e);
-        return [] as string[];
+        return [] as Array<{ value: string; label: string }>;
       }
     },
     staleTime: 60_000,
@@ -1602,14 +1750,10 @@ function PaymentRequest() {
       .filter((o) => o.value);
   }, [tdsSectionData]);
 
-  const sacCodeOptions = useMemo(() => {
-    const uniq = new Set<string>();
-    (Array.isArray(sacCodes) ? sacCodes : []).forEach((c) => {
-      const v = String(c ?? "").trim();
-      if (v) uniq.add(v);
-    });
-    return Array.from(uniq);
-  }, [sacCodes]);
+  const sacCodeOptions = useMemo(
+    () => (Array.isArray(sacCodeRecords) ? sacCodeRecords : []),
+    [sacCodeRecords],
+  );
 
   // Fetch payment request data when opening edit/view URL (/edit/:id or /view/:id)
   const { data: requestFetchRes, isFetching: requestFetchLoading } = useQuery({
@@ -1754,6 +1898,12 @@ function PaymentRequest() {
       paid_to: (v) => (!v?.trim() ? "Paid To is required" : null),
       customer_gst_no: (v, values) => {
         if (!isIndiaUser) return null;
+        // Agent paid-to: Vendor GSTN not required (Overseas / agent path).
+        if (
+          String(values.paid_to_type ?? "").trim().toLowerCase() === "agent"
+        ) {
+          return null;
+        }
         const hasAccount =
           Boolean(values.account_id?.trim()) || Boolean(values.paid_to?.trim());
         if (!hasAccount) return null;
@@ -1771,6 +1921,12 @@ function PaymentRequest() {
     !!String(form.values.paid_to ?? "").trim() ||
     !!String(form.values.account_id ?? "").trim() ||
     !!String(accountNameDisplay ?? "").trim();
+
+  /** Agent paid-to: no India GST/TDS calc (CRJ Overseas daybook parity). */
+  const isAgentPaidTo =
+    String(form.values.paid_to_type ?? "").trim().toLowerCase() === "agent";
+  /** Tax tab visible when GST applies; Agent skips breakup fetch only. */
+  const showTaxTab = showGstTax;
 
   /** Cache service_id by job/shipment id for get-effective-sac (SI parity). */
   const jobServiceIdCacheRef = useRef<Record<string, number | null>>({});
@@ -2027,13 +2183,23 @@ function PaymentRequest() {
   const partyAddressFetchKeyRef = useRef("");
 
   const sacCodeOptionsForForm = useMemo(() => {
-    const uniq = new Set<string>(sacCodeOptions);
+    const byValue = new Map(
+      sacCodeOptions.map((o) => [o.value, o] as const),
+    );
     (form.values.charges ?? []).forEach((c) => {
       const v = String(c.tax_code ?? "").trim();
-      if (v) uniq.add(v);
+      if (v && !byValue.has(v)) {
+        byValue.set(v, { value: v, label: v });
+      }
     });
-    return Array.from(uniq);
+    return Array.from(byValue.values());
   }, [sacCodeOptions, form.values.charges]);
+
+  const sacLabelByCode = useMemo(() => {
+    const m = new Map<string, string>();
+    sacCodeOptionsForForm.forEach((o) => m.set(o.value, o.label));
+    return m;
+  }, [sacCodeOptionsForForm]);
 
   const prefillJobId = useMemo(() => {
     const fromForm = String(form.values.job_reference_1 ?? "").trim();
@@ -2124,8 +2290,13 @@ function PaymentRequest() {
     return undefined;
   }, [isIndiaUser, form.values.charges]);
 
-  const headerShowCgstSgst = showGstTax && indiaGstSameState !== false;
-  const headerShowIgst = showGstTax && indiaGstSameState === false;
+  const headerShowCgstSgst =
+    gstApplied &&
+    showGstTax &&
+    !isAgentPaidTo &&
+    indiaGstSameState !== false;
+  const headerShowIgst =
+    gstApplied && showGstTax && !isAgentPaidTo && indiaGstSameState === false;
 
   /** Spans always total 12 so the charges grid fills full width. */
   const chargeColSpans = useMemo(() => {
@@ -2209,8 +2380,14 @@ function PaymentRequest() {
   const showSavedTaxTab = showTaxTab && savedPaymentRequestId != null;
 
   // Same as invoice: opening the Tax tab loads the saved GST breakup.
+  // Agent paid-to: keep Tax tab, do not hit breakup API.
   useEffect(() => {
     if (chargesTabActive !== "tax" || !savedPaymentRequestId || !showTaxTab) {
+      return;
+    }
+    if (isAgentPaidTo) {
+      setGstBreakup(null);
+      setGstBreakupLoading(false);
       return;
     }
     let cancelled = false;
@@ -2234,7 +2411,7 @@ function PaymentRequest() {
     return () => {
       cancelled = true;
     };
-  }, [chargesTabActive, savedPaymentRequestId, showTaxTab]);
+  }, [chargesTabActive, savedPaymentRequestId, showTaxTab, isAgentPaidTo]);
 
   useEffect(() => {
     // In create flow, if voucher type is empty, auto-fill from source screen.
@@ -2489,10 +2666,13 @@ function PaymentRequest() {
   ]);
 
   // ─── Derive PRQ amount/local amount from qty × cost/unit × ROE ──
+  // India same-row GST is applied only via Calculate GST (not live).
+  // Do not include derived `amount` / `amount_in_local` — that re-fires this
+  // effect after every keystroke write and makes charge entry feel laggy.
   const chargesAmountCalcKey = form.values.charges
     .map(
       (c) =>
-        `${c.no_of_unit}|${c.amount_per_unit}|${c.roe}|${c.amount}|${c.is_tds_row ? 1 : 0}|${c.currency}|${c.currency_id}|${c.igst_rate}|${c.cgst_rate}|${c.sgst_rate}`,
+        `${c.no_of_unit}|${c.amount_per_unit}|${c.roe}|${c.is_tds_row ? 1 : 0}|${c.currency}|${c.currency_id}|${String(c.tax_code ?? "").trim()}`,
     )
     .join(",");
   /** Currency-only key so clearing ROE does not re-trigger master fetch (invoice-style clearable ROE). */
@@ -2522,7 +2702,8 @@ function PaymentRequest() {
         changed = true;
         row = { ...next, amount, amount_in_local };
       }
-      // India: recompute same-row GST from rates already on the charge.
+      // India: sync local only. Clear same-row GST when SAC removed; otherwise
+      // keep values set by Calculate GST (do not live-recompute from rates).
       if (
         showGstTax &&
         !isChargeTaxRow(row) &&
@@ -2541,35 +2722,23 @@ function PaymentRequest() {
             changed = true;
             return { ...row, ...PRQ_EMPTY_SAME_ROW_GST };
           }
-          return row;
         }
-        const hasRates =
+      } else if (
+        !showGstTax &&
+        isIndiaUser &&
+        !isChargeTaxRow(row) &&
+        !isChargeTdsRow(row)
+      ) {
+        if (
           row.igst_rate != null ||
           row.cgst_rate != null ||
-          row.sgst_rate != null;
-        if (!hasRates) return row;
-        const rates: PrqGstRates = {
-          igst: row.igst_rate,
-          cgst: row.cgst_rate,
-          sgst: row.sgst_rate,
-          same_state:
-            (row.cgst_rate ?? 0) > 0 || (row.sgst_rate ?? 0) > 0
-              ? true
-              : (row.igst_rate ?? 0) > 0
-                ? false
-                : (row.cgst ?? 0) > 0 || (row.sgst ?? 0) > 0,
-        };
-        const computed = computePrqSameRowGstAmounts(
-          row.amount_in_local ?? 0,
-          rates,
-        );
-        if (
-          computed.igst !== (row.igst ?? null) ||
-          computed.cgst !== (row.cgst ?? null) ||
-          computed.sgst !== (row.sgst ?? null)
+          row.sgst_rate != null ||
+          row.igst != null ||
+          row.cgst != null ||
+          row.sgst != null
         ) {
           changed = true;
-          return { ...row, ...computed };
+          return { ...row, ...PRQ_EMPTY_SAME_ROW_GST };
         }
       }
       return row;
@@ -2579,98 +2748,14 @@ function PaymentRequest() {
       form.setFieldValue("charges", nextCharges);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chargesAmountCalcKey, formFieldsReadOnly, currencyData, showGstTax]);
+  }, [chargesAmountCalcKey, formFieldsReadOnly, currencyData, showGstTax, isIndiaUser]);
 
-  // India: fetch GST rates when state / SAC changes (SI parity).
-  const sameRowGstFetchKey = `${form.values.state_code_1}|${showGstTax ? 1 : 0}|${(form.values.charges ?? [])
-    .map((c) => `${c.charge_id ?? ""}:${String(c.tax_code ?? "").trim()}`)
-    .join(";")}`;
-  useEffect(() => {
-    if (!showGstTax || formFieldsReadOnly || isViewMode) return;
-    if (prqStatusUpper === "POSTED" || prqStatusUpper === "APPROVED") return;
-    const stateIdNum = Number(form.values.state_code_1);
-    const stateId =
-      Number.isFinite(stateIdNum) && stateIdNum > 0 ? stateIdNum : null;
-    const chargesSnapshot = form.values.charges;
-    let cancelled = false;
-    void (async () => {
-      const enriched = await enrichPrqChargesWithSameRowGst(
-        chargesSnapshot,
-        stateId,
-      );
-      if (cancelled) return;
-      // Merge onto latest rows so a slow GST response cannot wipe newer amounts.
-      const latest = form.values.charges;
-      let changed = false;
-      const merged = latest.map((live, i) => {
-        const e = enriched[i];
-        if (!e) return live;
-        if (isChargeTaxRow(live) || isChargeTdsRow(live)) {
-          if (
-            live.igst != null ||
-            live.cgst != null ||
-            live.sgst != null ||
-            live.igst_rate != null ||
-            live.cgst_rate != null ||
-            live.sgst_rate != null
-          ) {
-            changed = true;
-            return { ...live, ...PRQ_EMPTY_SAME_ROW_GST };
-          }
-          return live;
-        }
-        const liveSac = String(live.tax_code ?? "").trim();
-        if (!liveSac || live.charge_id == null) {
-          if (
-            live.igst != null ||
-            live.cgst != null ||
-            live.sgst != null ||
-            live.igst_rate != null ||
-            live.cgst_rate != null ||
-            live.sgst_rate != null
-          ) {
-            changed = true;
-            return { ...live, ...PRQ_EMPTY_SAME_ROW_GST };
-          }
-          return live;
-        }
-        const next = {
-          ...live,
-          ...computePrqSameRowGstAmounts(live.amount_in_local ?? 0, {
-            igst: e.igst_rate,
-            cgst: e.cgst_rate,
-            sgst: e.sgst_rate,
-            same_state:
-              (e.cgst_rate ?? 0) > 0 || (e.sgst_rate ?? 0) > 0
-                ? true
-                : (e.igst_rate ?? 0) > 0
-                  ? false
-                  : (e.cgst ?? 0) > 0 || (e.sgst ?? 0) > 0,
-          }),
-        };
-        if (
-          next.igst !== live.igst ||
-          next.cgst !== live.cgst ||
-          next.sgst !== live.sgst ||
-          next.igst_rate !== live.igst_rate ||
-          next.cgst_rate !== live.cgst_rate ||
-          next.sgst_rate !== live.sgst_rate
-        ) {
-          changed = true;
-        }
-        return next;
-      });
-      if (changed) form.setFieldValue("charges", merged);
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sameRowGstFetchKey, formFieldsReadOnly, isViewMode, showGstTax]);
+  // India same-row GST rates are fetched only inside Calculate GST (not on state/SAC change).
 
   // Unregistered: clear same-row GST + GST ChargeMaster rows (CRJ parity).
   useEffect(() => {
     if (!isIndiaUser || showGstTax || formFieldsReadOnly) return;
+    if (gstApplied) setGstApplied(false);
     let changed = false;
     const next = (form.values.charges ?? [])
       .filter((c) => {
@@ -2698,6 +2783,38 @@ function PaymentRequest() {
     if (gstBreakup != null) setGstBreakup(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showGstTax, isIndiaUser, formFieldsReadOnly]);
+
+  // Agent paid-to: clear same-row GST + GST ChargeMaster rows; hide charge GST cols.
+  useEffect(() => {
+    if (!isIndiaUser || !isAgentPaidTo || formFieldsReadOnly) return;
+    if (gstApplied) setGstApplied(false);
+    let changed = false;
+    const next = (form.values.charges ?? [])
+      .filter((c) => {
+        if (isChargeTaxRow(c)) {
+          changed = true;
+          return false;
+        }
+        return true;
+      })
+      .map((c) => {
+        if (
+          c.igst != null ||
+          c.cgst != null ||
+          c.sgst != null ||
+          c.igst_rate != null ||
+          c.cgst_rate != null ||
+          c.sgst_rate != null
+        ) {
+          changed = true;
+          return { ...c, ...PRQ_EMPTY_SAME_ROW_GST };
+        }
+        return c;
+      });
+    if (changed) form.setFieldValue("charges", next);
+    if (gstBreakup != null) setGstBreakup(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAgentPaidTo, isIndiaUser, formFieldsReadOnly]);
 
   // Fetch ROE from exchange-rate master when charge currency is set/changed only.
   // Do not re-fetch when the user clears ROE to type a new value.
@@ -2741,11 +2858,13 @@ function PaymentRequest() {
             ...current,
             roe,
           });
-          form.setFieldValue(`charges.${index}.roe`, roe);
-          form.setFieldValue(`charges.${index}.amount`, amount);
           form.setFieldValue(
-            `charges.${index}.amount_in_local`,
-            amount_in_local,
+            "charges",
+            patchPrqChargeRow(form.values.charges, index, {
+              roe,
+              amount,
+              amount_in_local,
+            }),
           );
           if (roe == null) {
             setChargeErrors((prev) => ({
@@ -3000,6 +3119,7 @@ function PaymentRequest() {
   };
 
   const handleCalculateGst = async () => {
+    if (!showGstTax || formFieldsReadOnly || isAgentPaidTo) return;
     if (vendorGstUnregistered) {
       ToastNotification({
         type: "error",
@@ -3184,107 +3304,151 @@ function PaymentRequest() {
       const sacWiseTotals = Array.isArray(gstBreakupResponse?.sac_wise_totals)
         ? gstBreakupResponse.sac_wise_totals
         : [];
-      if (sacWiseTotals.length > 0) {
-        // Skip zero-value GST rows — do not append 0% / 0.00 tax lines.
-        const gstCharges: ChargeItem[] = sacWiseTotals
-          .filter((item) => {
-            const name = String(item.charge_name ?? "")
-              .trim()
-              .toUpperCase();
-            const rate = Number(item.rate ?? 0);
-            const amount = Math.abs(Number(item.total_amount ?? 0));
-            if (amount === 0) return false;
-            if (
-              (name === "IGST" || name === "CGST" || name === "SGST") &&
-              rate <= 0
-            )
-              return false;
-            return true;
-          })
-          .map((item) => {
-            const totalAmountRaw = item.total_amount;
-            const totalAmount =
-              totalAmountRaw !== undefined &&
-              totalAmountRaw !== null &&
-              String(totalAmountRaw).trim() !== ""
-                ? Number(totalAmountRaw)
-                : null;
-            const roeRaw = item.roe;
-            const roeValue =
-              roeRaw !== undefined &&
-              roeRaw !== null &&
-              String(roeRaw).trim() !== ""
-                ? Number(roeRaw)
-                : 1;
-            const currencyCode = String(item.currency_code ?? "").trim();
-            const currencyId =
-              item.currency_id !== undefined && item.currency_id !== null
-                ? String(item.currency_id)
-                : "";
-            return {
-              ...emptyCharge(),
-              charge_id:
-                item.charge_id !== undefined && item.charge_id !== null
-                  ? Number(item.charge_id)
-                  : null,
-              charge_code: String(item.charge_code ?? ""),
-              charge_name: String(item.charge_name ?? ""),
-              job_no: String(item.job_id ?? ""),
-              cn_r: String(item.Dr_Cr ?? ""),
-              Dr_Cr: normalizeChargeDrCr(item.Dr_Cr),
-              currency: currencyCode,
-              currency_id: currencyId,
-              roe: roeValue,
-              amount: totalAmount,
-              amount_in_local:
-                totalAmount != null ? totalAmount * roeValue : null,
-              is_tax_row: true,
-            };
-          });
-        const chargesWithoutTax = form.values.charges.filter(
-          (c) => !isChargeTaxRow(c),
-        );
-        // Enrich ops rows with same-row GST before persisting GST ChargeMaster rows.
-        const stateForEnrich = Number(values.state_code_1);
-        const enrichedOps = await enrichPrqChargesWithSameRowGst(
-          chargesWithoutTax,
-          Number.isFinite(stateForEnrich) && stateForEnrich > 0
-            ? stateForEnrich
-            : null,
-        );
-        const nextCharges = [...enrichedOps, ...gstCharges];
-        form.setFieldValue("charges", nextCharges);
+      // Always strip prior GST ChargeMaster rows, re-enrich ops, then re-append
+      // (empty totals → clear old GST rows), matching CRJ recalculate behavior.
+      const chargesWithoutTax = form.values.charges.filter(
+        (c) => !isChargeTaxRow(c),
+      );
+      const stateForEnrich = Number(values.state_code_1);
+      const enrichedOps = await enrichPrqChargesWithSameRowGst(
+        chargesWithoutTax,
+        Number.isFinite(stateForEnrich) && stateForEnrich > 0
+          ? stateForEnrich
+          : null,
+      );
+      // Skip zero-value GST rows — do not append 0% / 0.00 tax lines.
+      const gstCharges: ChargeItem[] = sacWiseTotals
+        .filter((item) => {
+          const name = String(item.charge_name ?? "")
+            .trim()
+            .toUpperCase();
+          const rate = Number(item.rate ?? 0);
+          const amount = Math.abs(Number(item.total_amount ?? 0));
+          if (amount === 0) return false;
+          if (
+            (name === "IGST" || name === "CGST" || name === "SGST") &&
+            rate <= 0
+          )
+            return false;
+          return true;
+        })
+        .map((item) => {
+          const totalAmountRaw = item.total_amount;
+          const totalAmount =
+            totalAmountRaw !== undefined &&
+            totalAmountRaw !== null &&
+            String(totalAmountRaw).trim() !== ""
+              ? Number(totalAmountRaw)
+              : null;
+          const roeRaw = item.roe;
+          const roeValue =
+            roeRaw !== undefined &&
+            roeRaw !== null &&
+            String(roeRaw).trim() !== ""
+              ? Number(roeRaw)
+              : 1;
+          const currencyCode = String(item.currency_code ?? "").trim();
+          const currencyId =
+            item.currency_id !== undefined && item.currency_id !== null
+              ? String(item.currency_id)
+              : "";
+          return {
+            ...emptyCharge(),
+            charge_id:
+              item.charge_id !== undefined && item.charge_id !== null
+                ? Number(item.charge_id)
+                : null,
+            charge_code: String(item.charge_code ?? ""),
+            charge_name: String(item.charge_name ?? ""),
+            job_no: String(item.job_id ?? ""),
+            cn_r: String(item.Dr_Cr ?? ""),
+            Dr_Cr: normalizeChargeDrCr(item.Dr_Cr),
+            currency: currencyCode,
+            currency_id: currencyId,
+            roe: roeValue,
+            amount: totalAmount,
+            amount_in_local:
+              totalAmount != null ? totalAmount * roeValue : null,
+            is_tax_row: true,
+          };
+        });
 
-        // Persist GST rows + same-row GST so Approval → CRJ gets complete charges.
-        const persistPayload: Record<string, unknown> = {
-          ...payload,
-          id: paymentRequestId,
-          charges_data: nextCharges.map(mapPaymentRequestChargeToPayload),
-        };
-        const persistRaw = await apiCallProtected.put(
-          `${(URL as any).paymentRequest}${paymentRequestId}/`,
-          buildPaymentRequestFormData(
-            persistPayload,
-            supportingDocuments,
-          ),
-          {
-            headers: {
-              ...FORM_DATA_HEADERS,
-              ...API_HEADER.headers,
-            },
+      // When breakup is IGST-only, write same-row IGST and clear leftover CGST/SGST.
+      const gstKinds = new Set(
+        gstCharges
+          .map((r) => resolvePrqGstKind(r.charge_name))
+          .filter((k): k is ChargeGstKind => k != null),
+      );
+      const breakupIsIgstOnly =
+        gstKinds.has("IGST") && !gstKinds.has("CGST") && !gstKinds.has("SGST");
+      const igstRateBySac = new Map<string, number>();
+      let fallbackIgstRate = 0;
+      for (const t of sacWiseTotals) {
+        const kind = resolvePrqGstKind(t.charge_name);
+        if (kind !== "IGST") continue;
+        const rate = Number(t.rate ?? 0);
+        if (rate <= 0) continue;
+        const sac = String(t.sac_code ?? "").trim();
+        if (sac && !igstRateBySac.has(sac)) igstRateBySac.set(sac, rate);
+        if (fallbackIgstRate <= 0) fallbackIgstRate = rate;
+      }
+      const opsForMerge = breakupIsIgstOnly
+        ? enrichedOps.map((row) => {
+            if (isChargeTaxRow(row) || isChargeTdsRow(row)) return row;
+            const sac = String(row.tax_code ?? "").trim();
+            if (!sac) {
+              return { ...row, ...PRQ_EMPTY_SAME_ROW_GST };
+            }
+            const local = clampAmount(row.amount_in_local ?? 0) ?? 0;
+            let igstRate = Number(row.igst_rate) || 0;
+            if (igstRate <= 0) {
+              igstRate =
+                (Number(row.cgst_rate) || 0) + (Number(row.sgst_rate) || 0);
+            }
+            if (igstRate <= 0) {
+              igstRate = igstRateBySac.get(sac) ?? fallbackIgstRate;
+            }
+            return {
+              ...row,
+              ...computePrqSameRowGstAmounts(local, {
+                igst: igstRate,
+                cgst: 0,
+                sgst: 0,
+                same_state: false,
+              }),
+            };
+          })
+        : enrichedOps;
+
+      const nextCharges = [...opsForMerge, ...gstCharges];
+      form.setFieldValue("charges", nextCharges);
+      setGstApplied(true);
+
+      // Persist GST rows + same-row GST so Approval → CRJ gets complete charges.
+      const persistPayload: Record<string, unknown> = {
+        ...payload,
+        id: paymentRequestId,
+        charges_data: nextCharges.map(mapPaymentRequestChargeToPayload),
+      };
+      const persistRaw = await apiCallProtected.put(
+        `${(URL as any).paymentRequest}${paymentRequestId}/`,
+        buildPaymentRequestFormData(persistPayload, supportingDocuments),
+        {
+          headers: {
+            ...FORM_DATA_HEADERS,
+            ...API_HEADER.headers,
           },
-        );
-        const persistData: PaymentRequestFromApi =
-          (persistRaw as { data?: { data?: PaymentRequestFromApi } })?.data
-            ?.data ??
-          (persistRaw as { data?: PaymentRequestFromApi })?.data ??
-          (persistRaw as PaymentRequestFromApi);
-        if (Array.isArray(persistData?.charges) && persistData.charges.length) {
-          form.setFieldValue(
-            "charges",
-            persistData.charges.map(mapApiChargeToChargeItem),
-          );
-        }
+        },
+      );
+      const persistData: PaymentRequestFromApi =
+        (persistRaw as { data?: { data?: PaymentRequestFromApi } })?.data
+          ?.data ??
+        (persistRaw as { data?: PaymentRequestFromApi })?.data ??
+        (persistRaw as PaymentRequestFromApi);
+      if (Array.isArray(persistData?.charges) && persistData.charges.length) {
+        const mapped = persistData.charges.map(mapApiChargeToChargeItem);
+        form.setFieldValue("charges", mapped);
+        setGstApplied(chargesHaveManualGstApplied(mapped));
       }
 
       setGstBreakup(gstBreakupResponse);
@@ -3305,6 +3469,7 @@ function PaymentRequest() {
   };
 
   const handleCalculateTds = async () => {
+    if (isAgentPaidTo || formFieldsReadOnly) return;
     const validation = form.validate();
     if (validation.hasErrors) return;
     if (!hasBillablePaymentRequestCharge(form.values.charges)) {
@@ -4067,6 +4232,11 @@ function PaymentRequest() {
           ? d.charges.map(mapApiChargeToChargeItem)
           : [emptyCharge()],
     });
+    const loadedCharges =
+      d.charges && d.charges.length > 0
+        ? d.charges.map(mapApiChargeToChargeItem)
+        : [];
+    setGstApplied(chargesHaveManualGstApplied(loadedCharges));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestId, isEditOrViewMode, paymentRequestDataFromApi]);
 
@@ -4618,6 +4788,7 @@ function PaymentRequest() {
                   form.setFieldValue("account_id", "");
                   form.setFieldValue("account_code", "");
                   form.setFieldValue("customer_gst_no", "");
+                  form.clearFieldError("customer_gst_no");
                   // Keep saved location GSTN on existing PRQs (e.g. approval at another branch).
                   if (
                     !String(form.values.location_gst_no ?? "").trim() &&
@@ -4974,7 +5145,7 @@ function PaymentRequest() {
                   style={{ fontFamily: "Inter", whiteSpace: "nowrap" }}
                 >
                   Vendor GSTN
-                  {isIndiaUser ? (
+                  {isIndiaUser && !isAgentPaidTo ? (
                     <Text component="span" c="red">
                       {" "}
                       *
@@ -5065,17 +5236,19 @@ function PaymentRequest() {
               </Group>
             </Group>
             <Group justify="flex-end" style={{ flexShrink: 0 }}>
-              <Button
-                type="button"
-                variant="light"
-                color="#105476"
-                size="sm"
-                onClick={handleCalculateGst}
-                loading={isSubmitting}
-                disabled={formFieldsReadOnly || vendorGstUnregistered}
-              >
-                Calculate GST
-              </Button>
+              {showGstTax ? (
+                <Button
+                  type="button"
+                  variant="light"
+                  color="#105476"
+                  size="sm"
+                  onClick={handleCalculateGst}
+                  loading={isSubmitting}
+                  disabled={formFieldsReadOnly || isAgentPaidTo}
+                >
+                  Calculate GST
+                </Button>
+              ) : null}
               {isIndiaUser &&
               String(form.values.tds_section_code ?? "").trim() !== "" ? (
                 <Button
@@ -5085,7 +5258,9 @@ function PaymentRequest() {
                   size="sm"
                   onClick={handleCalculateTds}
                   loading={isSubmitting}
-                  disabled={formFieldsReadOnly || !isPaidToSelected}
+                  disabled={
+                    formFieldsReadOnly || !isPaidToSelected || isAgentPaidTo
+                  }
                 >
                   Calculate TDS
                 </Button>
@@ -5692,61 +5867,58 @@ function PaymentRequest() {
                           onChange={(value, _selectedData, originalData) => {
                             if (!value || !originalData) {
                               form.setFieldValue(
-                                `charges.${index}.account_id`,
-                                null,
-                              );
-                              form.setFieldValue(
-                                `charges.${index}.account_code`,
-                                "",
-                              );
-                              form.setFieldValue(
-                                `charges.${index}.subledger_code`,
-                                "",
-                              );
-                              form.setFieldValue(
-                                `charges.${index}.account_name`,
-                                "",
+                                "charges",
+                                patchPrqChargeRow(form.values.charges, index, {
+                                  account_id: null,
+                                  account_code: "",
+                                  subledger_code: "",
+                                  account_name: "",
+                                  is_tds_row: undefined,
+                                }),
                               );
                               return;
                             }
-                            form.setFieldValue(
-                              `charges.${index}.account_id`,
-                              Number.isFinite(Number(value))
-                                ? Number(value)
-                                : null,
-                            );
-                            form.setFieldValue(
-                              `charges.${index}.account_code`,
+                            const accountId = Number.isFinite(Number(value))
+                              ? Number(value)
+                              : null;
+                            const accountCode =
                               originalData.gl_account_code !== undefined &&
-                                originalData.gl_account_code !== null
+                              originalData.gl_account_code !== null
                                 ? String(originalData.gl_account_code)
-                                : "",
-                            );
-                            form.setFieldValue(
-                              `charges.${index}.subledger_code`,
+                                : "";
+                            const subledgerCode =
                               originalData.sl_code !== undefined &&
-                                originalData.sl_code !== null
+                              originalData.sl_code !== null
                                 ? String(originalData.sl_code)
-                                : "",
-                            );
+                                : "";
+                            const accountName = [
+                              String(
+                                (originalData as Record<string, unknown>)
+                                  .gl_account_code ?? "",
+                              ).trim(),
+                              String(
+                                (originalData as Record<string, unknown>)
+                                  .account_name ?? "",
+                              ).trim(),
+                              String(
+                                (originalData as Record<string, unknown>)
+                                  .gl_name ?? "",
+                              ).trim(),
+                            ]
+                              .filter(Boolean)
+                              .join(" - ");
+                            // One write: keep is_tds_row=false sticky so later
+                            // qty/amt patches from stale state cannot reclassify
+                            // this direct-account row as TDS (which skips calc).
                             form.setFieldValue(
-                              `charges.${index}.account_name`,
-                              [
-                                String(
-                                  (originalData as Record<string, unknown>)
-                                    .gl_account_code ?? "",
-                                ).trim(),
-                                String(
-                                  (originalData as Record<string, unknown>)
-                                    .account_name ?? "",
-                                ).trim(),
-                                String(
-                                  (originalData as Record<string, unknown>)
-                                    .gl_name ?? "",
-                                ).trim(),
-                              ]
-                                .filter(Boolean)
-                                .join(" - "),
+                              "charges",
+                              patchPrqChargeRow(form.values.charges, index, {
+                                account_id: accountId,
+                                account_code: accountCode,
+                                subledger_code: subledgerCode,
+                                account_name: accountName,
+                                is_tds_row: false,
+                              }),
                             );
                           }}
                           disabled={
@@ -5798,18 +5970,10 @@ function PaymentRequest() {
                           error={chargeErrors[index]?.currency}
                           onChange={(value) => {
                             const v = value ?? "";
-                            form.setFieldValue(
-                              `charges.${index}.currency_id`,
-                              v,
-                            );
                             const opt = currencyOptions.find(
                               (o) => o.value === v,
                             );
                             const code = opt ? (opt.label ?? opt.value) : v;
-                            form.setFieldValue(
-                              `charges.${index}.currency`,
-                              code,
-                            );
                             // Currency changed — allow master ROE fetch for the new code
                             delete chargeRoeFetchedForCurrencyRef.current[
                               index
@@ -5830,7 +5994,6 @@ function PaymentRequest() {
                               return next;
                             });
                             if (!code) {
-                              form.setFieldValue(`charges.${index}.roe`, null);
                               const { amount, amount_in_local } =
                                 recalculatePrqChargeRowAmounts({
                                   ...form.values.charges[index],
@@ -5839,15 +6002,27 @@ function PaymentRequest() {
                                   roe: null,
                                 });
                               form.setFieldValue(
-                                `charges.${index}.amount`,
-                                amount,
-                              );
-                              form.setFieldValue(
-                                `charges.${index}.amount_in_local`,
-                                amount_in_local,
+                                "charges",
+                                patchPrqChargeRow(form.values.charges, index, {
+                                  currency_id: "",
+                                  currency: "",
+                                  roe: null,
+                                  amount,
+                                  amount_in_local,
+                                }),
                               );
                               return;
                             }
+                            // Commit currency in the same write as amount/ROE so a
+                            // later patch from stale form.values cannot wipe it
+                            // (dropdown would reopen / selection would vanish).
+                            form.setFieldValue(
+                              "charges",
+                              patchPrqChargeRow(form.values.charges, index, {
+                                currency_id: v,
+                                currency: code,
+                              }),
+                            );
                             syncRoeForCurrencyChange(
                               code,
                               (roe) => {
@@ -5860,14 +6035,19 @@ function PaymentRequest() {
                                     currency_id: v,
                                     roe,
                                   });
-                                form.setFieldValue(`charges.${index}.roe`, roe);
                                 form.setFieldValue(
-                                  `charges.${index}.amount`,
-                                  amount,
-                                );
-                                form.setFieldValue(
-                                  `charges.${index}.amount_in_local`,
-                                  amount_in_local,
+                                  "charges",
+                                  patchPrqChargeRow(
+                                    form.values.charges,
+                                    index,
+                                    {
+                                      currency_id: v,
+                                      currency: code,
+                                      roe,
+                                      amount,
+                                      amount_in_local,
+                                    },
+                                  ),
                                 );
                                 chargeRoeFetchedForCurrencyRef.current[index] =
                                   `${code}|${v}`;
@@ -5944,14 +6124,13 @@ function PaymentRequest() {
                                   ...currentCharge,
                                   roe: 1,
                                 });
-                              form.setFieldValue(`charges.${index}.roe`, 1);
                               form.setFieldValue(
-                                `charges.${index}.amount`,
-                                amount,
-                              );
-                              form.setFieldValue(
-                                `charges.${index}.amount_in_local`,
-                                amount_in_local,
+                                "charges",
+                                patchPrqChargeRow(form.values.charges, index, {
+                                  roe: 1,
+                                  amount,
+                                  amount_in_local,
+                                }),
                               );
                               setChargeErrors((prev) => {
                                 if (
@@ -5995,14 +6174,13 @@ function PaymentRequest() {
                                     ...currentCharge,
                                     roe,
                                   });
-                                form.setFieldValue(`charges.${index}.roe`, roe);
                                 form.setFieldValue(
-                                  `charges.${index}.amount`,
-                                  amount,
-                                );
-                                form.setFieldValue(
-                                  `charges.${index}.amount_in_local`,
-                                  amount_in_local,
+                                  "charges",
+                                  patchPrqChargeRow(
+                                    form.values.charges,
+                                    index,
+                                    { roe, amount, amount_in_local },
+                                  ),
                                 );
                                 if (
                                   amount_in_local != null &&
@@ -6091,22 +6269,29 @@ function PaymentRequest() {
                           onChange={(value) => {
                             const noOfUnit = value as number | null;
                             const currentCharge = form.values.charges[index];
+                            const isDirectAccount =
+                              currentCharge.charge_id == null &&
+                              (currentCharge.account_id != null ||
+                                String(currentCharge.account_code ?? "").trim() !==
+                                  "");
                             const { amount, amount_in_local } =
                               recalculatePrqChargeRowAmounts({
                                 ...currentCharge,
                                 no_of_unit: noOfUnit,
+                                ...(isDirectAccount
+                                  ? { is_tds_row: false }
+                                  : {}),
                               });
                             form.setFieldValue(
-                              `charges.${index}.no_of_unit`,
-                              noOfUnit,
-                            );
-                            form.setFieldValue(
-                              `charges.${index}.amount`,
-                              amount,
-                            );
-                            form.setFieldValue(
-                              `charges.${index}.amount_in_local`,
-                              amount_in_local,
+                              "charges",
+                              patchPrqChargeRow(form.values.charges, index, {
+                                no_of_unit: noOfUnit,
+                                amount,
+                                amount_in_local,
+                                ...(isDirectAccount
+                                  ? { is_tds_row: false }
+                                  : {}),
+                              }),
                             );
                             if (
                               amount_in_local != null &&
@@ -6142,22 +6327,29 @@ function PaymentRequest() {
                           onChange={(value) => {
                             const amtPerUnit = value as number | null;
                             const currentCharge = form.values.charges[index];
+                            const isDirectAccount =
+                              currentCharge.charge_id == null &&
+                              (currentCharge.account_id != null ||
+                                String(currentCharge.account_code ?? "").trim() !==
+                                  "");
                             const { amount, amount_in_local } =
                               recalculatePrqChargeRowAmounts({
                                 ...currentCharge,
                                 amount_per_unit: amtPerUnit,
+                                ...(isDirectAccount
+                                  ? { is_tds_row: false }
+                                  : {}),
                               });
                             form.setFieldValue(
-                              `charges.${index}.amount_per_unit`,
-                              amtPerUnit,
-                            );
-                            form.setFieldValue(
-                              `charges.${index}.amount`,
-                              amount,
-                            );
-                            form.setFieldValue(
-                              `charges.${index}.amount_in_local`,
-                              amount_in_local,
+                              "charges",
+                              patchPrqChargeRow(form.values.charges, index, {
+                                amount_per_unit: amtPerUnit,
+                                amount,
+                                amount_in_local,
+                                ...(isDirectAccount
+                                  ? { is_tds_row: false }
+                                  : {}),
+                              }),
                             );
                             if (
                               amount_in_local != null &&
@@ -6224,28 +6416,89 @@ function PaymentRequest() {
 
                       {/* SAC Code */}
                       <Grid.Col span={chargeColSpans.sac}>
-                        <Dropdown
-                          searchable
-                          clearable
-                          placeholder="SAC Code"
-                          data={sacCodeOptionsForForm}
-                          value={String(charge.tax_code ?? "").trim() || null}
-                          onChange={(val) =>
-                            form.setFieldValue(
-                              `charges.${index}.tax_code`,
-                              String(val ?? "").trim(),
-                            )
-                          }
-                          disabled={formFieldsReadOnly}
-                          dropdownZIndex={chargesDropdownZIndex}
-                          styles={{
-                            input: {
-                              fontSize: "13px",
-                              fontFamily: "Inter",
-                              height: "36px",
-                            },
-                          }}
-                        />
+                        {(() => {
+                          const sacVal = String(charge.tax_code ?? "").trim();
+                          const sacLabel = sacVal
+                            ? (sacLabelByCode.get(sacVal) ?? sacVal)
+                            : "";
+                          return (
+                            <Tooltip
+                              label={sacLabel}
+                              disabled={!sacLabel}
+                              withArrow
+                              multiline
+                              maw={420}
+                              openDelay={300}
+                            >
+                              <Box>
+                                <Dropdown
+                                  searchable
+                                  clearable
+                                  placeholder="SAC Code"
+                                  data={sacCodeOptionsForForm}
+                                  value={sacVal || null}
+                                  onChange={(val) => {
+                                    const nextSac = String(val ?? "").trim();
+                                    form.setFieldValue(
+                                      `charges.${index}.tax_code`,
+                                      nextSac,
+                                    );
+                                    // Clearing SAC must wipe same-row CGST/SGST/IGST immediately.
+                                    if (
+                                      !nextSac &&
+                                      !isChargeTaxRow(charge) &&
+                                      !isChargeTdsRow(charge)
+                                    ) {
+                                      form.setFieldValue(
+                                        `charges.${index}.igst_rate`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges.${index}.igst`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges.${index}.cgst_rate`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges.${index}.cgst`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges.${index}.sgst_rate`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges.${index}.sgst`,
+                                        null,
+                                      );
+                                    }
+                                  }}
+                                  disabled={formFieldsReadOnly}
+                                  dropdownZIndex={chargesDropdownZIndex}
+                                  comboboxProps={{
+                                    styles: {
+                                      dropdown: {
+                                        width:
+                                          "500px",
+                                        minWidth:
+                                          "300px",
+                                      },
+                                    },
+                                  }}
+                                  styles={{
+                                    input: {
+                                      fontSize: "13px",
+                                      fontFamily: "Inter",
+                                      height: "36px",
+                                    },
+                                  }}
+                                />
+                              </Box>
+                            </Tooltip>
+                          );
+                        })()}
                       </Grid.Col>
 
                       {/* Same-row GST amounts (India) — readonly like Supplier Invoice */}
