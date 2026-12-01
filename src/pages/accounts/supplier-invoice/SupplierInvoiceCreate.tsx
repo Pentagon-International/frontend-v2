@@ -975,7 +975,9 @@ function mapPaymentRequestChargeToSupplierRow(
   const apiLocal =
     c.local_amount != null && c.local_amount !== ""
       ? parseFloat(String(c.local_amount)) || null
-      : null;
+      : c.amount_in_local != null && c.amount_in_local !== ""
+        ? parseFloat(String(c.amount_in_local)) || null
+        : null;
 
   return {
     CRN: isGstRow ? "Neutral" : isTdsRow ? "" : "Cost",
@@ -999,8 +1001,8 @@ function mapPaymentRequestChargeToSupplierRow(
     amount,
     amount_in_local: isGstRow
       ? apiLocal
-      : computeChargeLocalAmount(amount, roe),
-    tax_code: String(c.sac_code ?? ""),
+      : apiLocal ?? computeChargeLocalAmount(amount, roe),
+    tax_code: String(c.sac_code ?? c.tax_code ?? ""),
     igst_rate: parseOptionalNumber(
       c.igst_rate as string | number | null | undefined,
     ),
@@ -1885,7 +1887,7 @@ export default function SupplierInvoiceCreate({
     staleTime: Infinity,
   });
 
-  const { data: sacCodes = [] } = useQuery({
+  const { data: sacCodeRecords = [] } = useQuery({
     queryKey: ["gstSacMasterFilter", "supplier-invoice"],
     queryFn: async () => {
       try {
@@ -1912,13 +1914,24 @@ export default function SupplierInvoiceCreate({
             .data as unknown[];
         }
 
-        const list = rows as Array<{ sac_code?: unknown }>;
-        return list
-          .map((r) => String(r?.sac_code ?? "").trim())
-          .filter(Boolean);
+        const list = rows as Array<{
+          sac_code?: unknown;
+          sac_name?: unknown;
+        }>;
+        const byCode = new Map<string, string>();
+        for (const r of list) {
+          const code = String(r?.sac_code ?? "").trim();
+          if (!code || byCode.has(code)) continue;
+          const name = String(r?.sac_name ?? "").trim();
+          byCode.set(code, name ? `${code} (${name})` : code);
+        }
+        return Array.from(byCode.entries()).map(([value, label]) => ({
+          value,
+          label,
+        }));
       } catch (e) {
         console.error("Error fetching SAC master:", e);
-        return [] as string[];
+        return [] as Array<{ value: string; label: string }>;
       }
     },
     staleTime: 60_000,
@@ -1926,23 +1939,29 @@ export default function SupplierInvoiceCreate({
     enabled: isIndiaUser,
   });
 
-  const sacCodeOptions = useMemo(() => {
-    const uniq = new Set<string>();
-    (Array.isArray(sacCodes) ? sacCodes : []).forEach((c) => {
-      const v = String(c ?? "").trim();
-      if (v) uniq.add(v);
-    });
-    return Array.from(uniq);
-  }, [sacCodes]);
+  const sacCodeOptions = useMemo(
+    () => (Array.isArray(sacCodeRecords) ? sacCodeRecords : []),
+    [sacCodeRecords],
+  );
 
   const sacCodeOptionsForForm = useMemo(() => {
-    const uniq = new Set<string>(sacCodeOptions);
+    const byValue = new Map(
+      sacCodeOptions.map((o) => [o.value, o] as const),
+    );
     (form.values.charges_data ?? []).forEach((c) => {
       const v = String(c.tax_code ?? "").trim();
-      if (v) uniq.add(v);
+      if (v && !byValue.has(v)) {
+        byValue.set(v, { value: v, label: v });
+      }
     });
-    return Array.from(uniq);
+    return Array.from(byValue.values());
   }, [sacCodeOptions, form.values.charges_data]);
+
+  const sacLabelByCode = useMemo(() => {
+    const m = new Map<string, string>();
+    sacCodeOptionsForForm.forEach((o) => m.set(o.value, o.label));
+    return m;
+  }, [sacCodeOptionsForForm]);
 
   const currencyOptions = useMemo(() => {
     const data = currencyData as {
@@ -2260,13 +2279,13 @@ export default function SupplierInvoiceCreate({
   /** India GST calc / charge cols / tax tab / post — off for SEZ and Unregistered. */
   const showGstTax = isIndiaUser && !hasSez && !vendorGstUnregistered;
   /**
-   * Agent INV/CRN header GST fields: always show for India (non-SEZ),
-   * including Unregistered (fields rendered disabled).
+   * Agent INV/CRN header GST fields: India (non-SEZ), including Unregistered
+   * (fields rendered disabled). Hidden for Overseas CRJ daybook.
    */
-  const showHeaderGst = isIndiaUser && !hasSez;
+  const showHeaderGst = isIndiaUser && !hasSez && !isOverseasCrjDaybook;
   /** Overseas VAT (hide for Vietnam SEZ, Invoice parity). */
   const applyVat = !isIndiaUser && !(isVietnamBranch && hasSez);
-  /** Tax tab after save: India GST or overseas VAT (Invoice parity). */
+  /** Tax tab after save: India GST or overseas VAT. Overseas CRJ skips GST fetch only. */
   const showTaxTab = showGstTax || applyVat;
 
   /** Invoice parity: same-state → CGST+SGST columns; inter-state → IGST. */
@@ -2324,11 +2343,18 @@ export default function SupplierInvoiceCreate({
     showHeaderGst && indiaGstSameState !== false;
   const headerShowIgst = showHeaderGst && indiaGstSameState === false;
 
-  /** Charge-table GST cols: only after Calculate GST (or edit/view with GST already applied). */
+  /** Charge-table GST cols: only after Calculate GST (or edit/view with GST already applied).
+   * Overseas CRJ: hide charge GST cols (India Agent / Overseas path). */
   const chargeShowCgstSgst =
-    gstApplied && showGstTax && indiaGstSameState !== false;
+    gstApplied &&
+    showGstTax &&
+    !isOverseasCrjDaybook &&
+    indiaGstSameState !== false;
   const chargeShowIgst =
-    gstApplied && showGstTax && indiaGstSameState === false;
+    gstApplied &&
+    showGstTax &&
+    !isOverseasCrjDaybook &&
+    indiaGstSameState === false;
 
   /** Spans must total 12 so Agent INV/CRN Detail stays on one full-width row. */
   const agentColSpans = useMemo(() => {
@@ -2872,12 +2898,18 @@ export default function SupplierInvoiceCreate({
   // India same-row GST rates are fetched only inside Calculate GST (not on state/SAC change).
 
   // Tax tab: fetch GST (India) or VAT (overseas) breakup after save (Invoice pattern).
+  // India Overseas CRJ: keep Tax tab, do not hit GST breakup API.
   useEffect(() => {
     if (
       chargesTabActive !== "tax" ||
       !saveResponse?.id ||
       !showTaxTab
     ) {
+      return;
+    }
+    if (isIndiaUser && isOverseasCrjDaybook) {
+      setTaxBreakup(null);
+      setTaxBreakupLoading(false);
       return;
     }
     let cancelled = false;
@@ -2899,7 +2931,15 @@ export default function SupplierInvoiceCreate({
     return () => {
       cancelled = true;
     };
-  }, [chargesTabActive, saveResponse?.id, showTaxTab, isReversal, applyVat]);
+  }, [
+    chargesTabActive,
+    saveResponse?.id,
+    showTaxTab,
+    isReversal,
+    applyVat,
+    isIndiaUser,
+    isOverseasCrjDaybook,
+  ]);
 
   useEffect(() => {
     if (!isEditMode) {
@@ -3007,6 +3047,50 @@ export default function SupplierInvoiceCreate({
     isIndiaUser,
     shouldSkipAmountAutoCalc,
   ]);
+
+  // Overseas CRJ: clear same-row GST + remove India GST ChargeMaster rows;
+  // hide charge/header GST cols; null header GST amounts.
+  useEffect(() => {
+    if (!isIndiaUser || !isOverseasCrjDaybook) return;
+    if (shouldSkipAmountAutoCalc()) return;
+    if (gstApplied) setGstApplied(false);
+    if (taxBreakup != null) setTaxBreakup(null);
+    if (
+      form.values.cgst_amount != null ||
+      form.values.sgst_amount != null ||
+      form.values.igst_amount != null
+    ) {
+      form.setFieldValue("cgst_amount", null);
+      form.setFieldValue("sgst_amount", null);
+      form.setFieldValue("igst_amount", null);
+    }
+    let changed = false;
+    const next = (form.values.charges_data ?? [])
+      .filter((c) => {
+        if (isSupplierVatBreakupRow(c)) return true;
+        if (isSupplierGstChargeRow(c)) {
+          changed = true;
+          return false;
+        }
+        return true;
+      })
+      .map((c) => {
+        if (
+          c.igst != null ||
+          c.cgst != null ||
+          c.sgst != null ||
+          c.igst_rate != null ||
+          c.cgst_rate != null ||
+          c.sgst_rate != null
+        ) {
+          changed = true;
+          return { ...c, ...EMPTY_SAME_ROW_GST };
+        }
+        return c;
+      });
+    if (changed) form.setFieldValue("charges_data", next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOverseasCrjDaybook, isIndiaUser, shouldSkipAmountAutoCalc]);
 
   // Header Taxable / Non Taxable / GST are manual — do not auto-fill from charges.
 
@@ -3623,6 +3707,8 @@ export default function SupplierInvoiceCreate({
     setAgentDisplayName(String(prData.paid_to ?? "") || null);
     if (mappedCharges.length > 0) {
       form.setFieldValue("charges_data", mappedCharges);
+      // Show same-row GST cols + treat PRQ GST ChargeMaster rows as applied.
+      setGstApplied(chargesHaveManualGstApplied(mappedCharges));
     }
 
     // Carry payment-request supporting documents for preview + re-upload on create
@@ -3811,8 +3897,14 @@ export default function SupplierInvoiceCreate({
           ? c.amount_in_local
           : computeChargeLocalAmount(c.amount, c.roe);
       const isBreakup = shouldPreserveChargeLocalAmount(c);
-      // India operational rows without SAC: omit same-row GST fields entirely.
-      const includeIndiaSameRowGst = isIndiaUser && (isBreakup || taxCode !== "");
+      // India: always send same-row GST on partial update. Empty SAC or Overseas
+      // CRJ on ops rows must send null (DecimalFields) so the backend clears stale
+      // values — omitting fields leaves old CGST/SGST/IGST in DB.
+      const clearIndiaSameRowGst =
+        isIndiaUser &&
+        !isBreakup &&
+        (taxCode === "" || isOverseasCrjDaybook);
+      const includeIndiaSameRowGst = isIndiaUser;
       const includeOverseasVat = !isIndiaUser;
       const base = {
         account_code: c.account_code || "",
@@ -3826,21 +3918,33 @@ export default function SupplierInvoiceCreate({
         roe: formatRoeForAccountsPayload(c.roe),
         amount: formatAmountToTwoDecimals(c.amount ?? 0),
         amount_in_local: formatLocalAmount(syncedLocal ?? 0),
+        // String FK write field: "" clears SAC; backend maps blank → null.
         tax_code: taxCode,
         Dr_Cr: c.Dr_Cr,
         ...(includeOverseasVat || includeIndiaSameRowGst
           ? {
-              igst_rate: formatAmountToTwoDecimals(c.igst_rate ?? 0),
-              igst: formatLocalAmount(c.igst ?? 0),
+              igst_rate: clearIndiaSameRowGst
+                ? null
+                : formatAmountToTwoDecimals(c.igst_rate ?? 0),
+              igst: clearIndiaSameRowGst
+                ? null
+                : formatLocalAmount(c.igst ?? 0),
             }
           : {}),
-        // India only: same-row CGST/SGST when SAC present (or GST breakup rows).
         ...(includeIndiaSameRowGst
           ? {
-              cgst_rate: formatAmountToTwoDecimals(c.cgst_rate ?? 0),
-              cgst: formatLocalAmount(c.cgst ?? 0),
-              sgst_rate: formatAmountToTwoDecimals(c.sgst_rate ?? 0),
-              sgst: formatLocalAmount(c.sgst ?? 0),
+              cgst_rate: clearIndiaSameRowGst
+                ? null
+                : formatAmountToTwoDecimals(c.cgst_rate ?? 0),
+              cgst: clearIndiaSameRowGst
+                ? null
+                : formatLocalAmount(c.cgst ?? 0),
+              sgst_rate: clearIndiaSameRowGst
+                ? null
+                : formatAmountToTwoDecimals(c.sgst_rate ?? 0),
+              sgst: clearIndiaSameRowGst
+                ? null
+                : formatLocalAmount(c.sgst ?? 0),
             }
           : {}),
       };
@@ -3875,9 +3979,19 @@ export default function SupplierInvoiceCreate({
       non_taxable_amount: formatAmountToTwoDecimals(
         values.non_taxable_amount ?? 0,
       ),
-      cgst_amount: formatAmountToTwoDecimals(values.cgst_amount ?? 0),
-      sgst_amount: formatAmountToTwoDecimals(values.sgst_amount ?? 0),
-      igst_amount: formatAmountToTwoDecimals(values.igst_amount ?? 0),
+      // DecimalFields: Overseas CRJ / cleared header GST → null (not 0).
+      cgst_amount:
+        isOverseasCrjDaybook || values.cgst_amount == null
+          ? null
+          : formatAmountToTwoDecimals(values.cgst_amount),
+      sgst_amount:
+        isOverseasCrjDaybook || values.sgst_amount == null
+          ? null
+          : formatAmountToTwoDecimals(values.sgst_amount),
+      igst_amount:
+        isOverseasCrjDaybook || values.igst_amount == null
+          ? null
+          : formatAmountToTwoDecimals(values.igst_amount),
       Inv_crn_amount: formatLocalAmount(values.Inv_crn_amount ?? 0),
       approved_amount: formatLocalAmount(values.approved_amount ?? 0),
       difference_amount: formatLocalAmount(values.difference_amount ?? 0),
@@ -4144,9 +4258,7 @@ export default function SupplierInvoiceCreate({
   ): Promise<number | null> => {
     setIsSubmitting(true);
     try {
-      if (!validateHeaderGstMatchesCharges(values)) {
-        return null;
-      }
+      // Header↔charges GST match is enforced only on Post (not create/update/save).
       // Charge selected without Shipment No → infield error.
       // GST breakup rows appended by Calculate GST are charges and do not need a shipment.
       const missingShipmentAt = (values.charges_data ?? []).findIndex(
@@ -4602,7 +4714,7 @@ export default function SupplierInvoiceCreate({
 
   /** India: same-row GST + CGST/SGST/IGST ChargeMaster rows — user-triggered only. */
   const handleCalculateGst = async () => {
-    if (!showGstTax || isReversal || isReadOnly) return;
+    if (!showGstTax || isReversal || isReadOnly || isOverseasCrjDaybook) return;
     const statusUpper = String(
       saveResponse?.status ?? form.values.status ?? "",
     )
@@ -4626,6 +4738,9 @@ export default function SupplierInvoiceCreate({
 
     setCalcLoading(true);
     try {
+      // Snapshot before save — API remap can restore stale same-row GST when SAC
+      // was cleared (empty SAC omits GST fields in payload). Enrich from this.
+      const chargesSnapshot = [...(form.values.charges_data ?? [])];
       setCalcLoadingText(
         saveResponse?.id
           ? "Saving supplier invoice..."
@@ -4639,8 +4754,7 @@ export default function SupplierInvoiceCreate({
       const stateId = form.values.state_id
         ? Number(form.values.state_id)
         : null;
-      const existingCharges = form.values.charges_data ?? [];
-      const withoutGstRows = existingCharges.filter(
+      const withoutGstRows = chargesSnapshot.filter(
         (row) =>
           isSupplierVatBreakupRow(row) || !isSupplierGstChargeRow(row),
       );
@@ -6326,6 +6440,7 @@ export default function SupplierInvoiceCreate({
                           isReadOnly ||
                           reversalFormDisabled ||
                           !isVendorSelected ||
+                          isOverseasCrjDaybook ||
                           String(
                             saveResponse?.status ?? form.values.status ?? "",
                           )
@@ -6348,9 +6463,11 @@ export default function SupplierInvoiceCreate({
                         disabled={
                           isReadOnly ||
                           reversalFormDisabled ||
-                          !isVendorSelected
+                          !isVendorSelected ||
+                          isOverseasCrjDaybook
                         }
                         onClick={async () => {
+                          if (isOverseasCrjDaybook) return;
                           if (!saveResponse?.id) {
                             const hasCharge = form.values.charges_data.some(
                               (c) => c.amount != null && c.amount !== 0,
@@ -7153,55 +7270,89 @@ export default function SupplierInvoiceCreate({
                     </Grid.Col>
                     {isIndiaUser && (
                       <Grid.Col span={chargeColSpans.sac}>
-                        <Dropdown
-                          searchable
-                          clearable
-                          placeholder="SAC Code"
-                          data={sacCodeOptionsForForm}
-                          value={String(row.tax_code ?? "").trim() || null}
-                          onChange={(val) => {
-                            const nextSac = String(val ?? "").trim();
-                            form.setFieldValue(
-                              `charges_data.${index}.tax_code`,
-                              nextSac,
-                            );
-                            // Clearing SAC must wipe same-row CGST/SGST/IGST immediately.
-                            if (!nextSac && !shouldPreserveChargeLocalAmount(row)) {
-                              form.setFieldValue(
-                                `charges_data.${index}.igst_rate`,
-                                null,
-                              );
-                              form.setFieldValue(
-                                `charges_data.${index}.igst`,
-                                null,
-                              );
-                              form.setFieldValue(
-                                `charges_data.${index}.cgst_rate`,
-                                null,
-                              );
-                              form.setFieldValue(
-                                `charges_data.${index}.cgst`,
-                                null,
-                              );
-                              form.setFieldValue(
-                                `charges_data.${index}.sgst_rate`,
-                                null,
-                              );
-                              form.setFieldValue(
-                                `charges_data.${index}.sgst`,
-                                null,
-                              );
-                            }
-                          }}
-                          disabled={isReadOnly || reversalFormDisabled}
-                          styles={{
-                            input: {
-                              fontSize: "13px",
-                              fontFamily: "Inter",
-                              height: "36px",
-                            },
-                          }}
-                        />
+                        {(() => {
+                          const sacVal = String(row.tax_code ?? "").trim();
+                          const sacLabel = sacVal
+                            ? (sacLabelByCode.get(sacVal) ?? sacVal)
+                            : "";
+                          return (
+                            <Tooltip
+                              label={sacLabel}
+                              disabled={!sacLabel}
+                              withArrow
+                              multiline
+                              maw={420}
+                              openDelay={300}
+                            >
+                              <Box>
+                                <Dropdown
+                                  searchable
+                                  clearable
+                                  placeholder="SAC Code"
+                                  data={sacCodeOptionsForForm}
+                                  value={sacVal || null}
+                                  onChange={(val) => {
+                                    const nextSac = String(val ?? "").trim();
+                                    form.setFieldValue(
+                                      `charges_data.${index}.tax_code`,
+                                      nextSac,
+                                    );
+                                    // Clearing SAC must wipe same-row CGST/SGST/IGST immediately.
+                                    if (
+                                      !nextSac &&
+                                      !shouldPreserveChargeLocalAmount(row)
+                                    ) {
+                                      form.setFieldValue(
+                                        `charges_data.${index}.igst_rate`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges_data.${index}.igst`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges_data.${index}.cgst_rate`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges_data.${index}.cgst`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges_data.${index}.sgst_rate`,
+                                        null,
+                                      );
+                                      form.setFieldValue(
+                                        `charges_data.${index}.sgst`,
+                                        null,
+                                      );
+                                    }
+                                  }}
+                                  disabled={
+                                    isReadOnly || reversalFormDisabled
+                                  }
+                                  comboboxProps={{
+                                    styles: {
+                                      dropdown: {
+                                        width:
+                                          "500px",
+                                        minWidth:
+                                          "300px",
+                                      },
+                                    },
+                                  }}
+                                  styles={{
+                                    input: {
+                                      fontSize: "13px",
+                                      fontFamily: "Inter",
+                                      height: "36px",
+                                    },
+                                  }}
+                                />
+                              </Box>
+                            </Tooltip>
+                          );
+                        })()}
                       </Grid.Col>
                     )}
                     {chargeShowCgstSgst && (
