@@ -189,17 +189,31 @@ const isDebitSide = (drCr: string | null | undefined): boolean => {
   return v === "DR" || v === "DEBIT" || v === "D";
 };
 
-/** Prefer `dr_cr` from outstanding allocations; fall back to legacy `Dr_Cr`. */
+/**
+ * Canonical Dr/Cr from either outstanding (`dr_cr`) or save/edit (`Dr_Cr`).
+ * When both exist and disagree, prefer the non-empty value in that order only if
+ * they normalize to the same side; otherwise prefer `dr_cr` (source-of-truth from
+ * outstanding GET) unless it is empty.
+ */
 const resolveRowDrCr = (
   row: Pick<DocumentAllocationRow, "dr_cr" | "Dr_Cr"> | null | undefined,
 ): string => {
-  const raw = row?.dr_cr ?? row?.Dr_Cr ?? "";
-  const v = String(raw).trim();
-  if (!v) return "";
-  const upper = v.toUpperCase();
-  if (upper === "DR" || upper === "DEBIT" || upper === "D") return "Dr";
-  if (upper === "CR" || upper === "CREDIT" || upper === "C") return "Cr";
-  return v;
+  const normalizeSide = (raw: unknown): string => {
+    const v = String(raw ?? "").trim();
+    if (!v) return "";
+    const upper = v.toUpperCase();
+    if (upper === "DR" || upper === "DEBIT" || upper === "D") return "Dr";
+    if (upper === "CR" || upper === "CREDIT" || upper === "C") return "Cr";
+    return v;
+  };
+
+  const fromLower = normalizeSide(row?.dr_cr);
+  const fromUpper = normalizeSide(row?.Dr_Cr);
+  if (fromLower && fromUpper && fromLower !== fromUpper) {
+    // Conflicting fields — outstanding `dr_cr` wins for display/totals.
+    return fromLower;
+  }
+  return fromLower || fromUpper;
 };
 
 const getRowLocalAmount = (row: DocumentAllocationRow): number =>
@@ -546,17 +560,91 @@ const normalizeAllocationLine = (r: DocumentAllocationRow): DocumentAllocationRo
   const outAmt = r.outstanding_amount ?? r.amount ?? "";
   const outLocal =
     r.outstanding_local_amount ?? r.amount_in_local ?? "";
-  const drCr = String(r.Dr_Cr ?? r.dr_cr ?? "").trim();
+  const drCr = resolveRowDrCr(r);
   return {
     ...r,
     outstanding_amount: outAmt,
     outstanding_local_amount: outLocal,
     amount: r.amount ?? outAmt,
     amount_in_local: r.amount_in_local ?? outLocal,
+    // Keep both keys in sync so totals/payload/edit never disagree.
     Dr_Cr: drCr || undefined,
+    dr_cr: drCr || undefined,
     account_code: r.account_code != null ? String(r.account_code) : r.account_code,
     obj_sno: r.obj_sno != null ? String(r.obj_sno) : r.obj_sno,
   };
+};
+
+const allocationLineIdentityKey = (row: DocumentAllocationRow): string =>
+  `${String(row.document_no ?? "").trim()}|${String(row.obj_sno ?? "").trim()}`;
+
+const normalizeAllocationAmountToken = (value: unknown): string => {
+  const raw = String(value ?? "")
+    .trim()
+    .replace(/,/g, "");
+  if (!raw) return "";
+  const n = Number(raw);
+  return Number.isFinite(n) ? String(n) : raw.toLowerCase();
+};
+
+/**
+ * Match one source allocation line against an unused candidate list.
+ * Prefer document_no + obj_sno; fall back to amount/ROE/DrCr when obj_sno is missing
+ * on saved edit rows; finally first unused same document_no.
+ */
+const takeMatchingAllocationIndex = (
+  source: DocumentAllocationRow,
+  candidates: DocumentAllocationRow[],
+  unusedIndexes: number[],
+): number => {
+  const docNo = String(source.document_no ?? "").trim();
+  if (!docNo || unusedIndexes.length === 0) return -1;
+
+  const objSno = String(source.obj_sno ?? "").trim();
+  const amount = normalizeAllocationAmountToken(
+    source.outstanding_amount ?? source.amount,
+  );
+  const roe = String(source.roe ?? "").trim();
+  const drCr = resolveRowDrCr(source);
+
+  let unusedPos = -1;
+  if (objSno !== "") {
+    unusedPos = unusedIndexes.findIndex((idx) => {
+      const row = candidates[idx];
+      return (
+        String(row?.document_no ?? "").trim() === docNo &&
+        String(row?.obj_sno ?? "").trim() === objSno
+      );
+    });
+  }
+
+  if (unusedPos < 0 && amount) {
+    unusedPos = unusedIndexes.findIndex((idx) => {
+      const row = candidates[idx];
+      if (String(row?.document_no ?? "").trim() !== docNo) return false;
+      const rowObjSno = String(row?.obj_sno ?? "").trim();
+      if (objSno !== "" && rowObjSno !== "" && objSno !== rowObjSno) return false;
+      const rowAmount = normalizeAllocationAmountToken(
+        row?.outstanding_amount ?? row?.amount,
+      );
+      if (rowAmount !== amount) return false;
+      const rowRoe = String(row?.roe ?? "").trim();
+      if (roe && rowRoe && roe !== rowRoe) return false;
+      const rowDrCr = resolveRowDrCr(row);
+      if (drCr && rowDrCr && drCr !== rowDrCr) return false;
+      return true;
+    });
+  }
+
+  if (unusedPos < 0) {
+    unusedPos = unusedIndexes.findIndex(
+      (idx) => String(candidates[idx]?.document_no ?? "").trim() === docNo,
+    );
+  }
+
+  if (unusedPos < 0) return -1;
+  const [matchedIdx] = unusedIndexes.splice(unusedPos, 1);
+  return matchedIdx ?? -1;
 };
 
 const fetchAllocationDocumentFromApi = async (
@@ -956,23 +1044,29 @@ export default function DocumentAllocation() {
     });
   };
 
+  /**
+   * Outstanding source row ids differ from saved allocation line ids, so modal
+   * pre-selection must key by document line identity (document_no + obj_sno).
+   */
   const allocationListRowKey = useCallback((row: DocumentAllocationRow) => {
-    if (row.id != null) return `id:${row.id}`;
-    return `doc:${String(row.document_no ?? "").trim()}|${String(row.obj_sno ?? "").trim()}`;
+    return `doc:${allocationLineIdentityKey(row)}`;
   }, []);
 
   const getInitialSelectedAllocationIndices = useCallback(
     (list: DocumentAllocationRow[]) => {
-      const existingKeys = new Set(rows.map(allocationListRowKey));
       const alreadySelected = new Set<number>();
-      list.forEach((row, idx) => {
-        if (existingKeys.has(allocationListRowKey(row))) {
-          alreadySelected.add(idx);
-        }
-      });
+      const unusedIndexes = list.map((_, idx) => idx);
+      for (const row of rows) {
+        const matchedIdx = takeMatchingAllocationIndex(
+          row,
+          list,
+          unusedIndexes,
+        );
+        if (matchedIdx >= 0) alreadySelected.add(matchedIdx);
+      }
       return alreadySelected;
     },
-    [rows, allocationListRowKey],
+    [rows],
   );
 
   const closeSelectAllocationsModal = useCallback(() => {
@@ -982,16 +1076,29 @@ export default function DocumentAllocation() {
 
   const handleApplySelectedAllocations = useCallback(
     (selectedIndices: number[], list: DocumentAllocationRow[]) => {
+      const unusedExistingIndexes = rows.map((_, idx) => idx);
       const next = selectedIndices
         .map((idx) => list[idx])
         .filter(Boolean)
-        .map(normalizeAllocationLine);
+        .map((selected) => {
+          const existingIdx = takeMatchingAllocationIndex(
+            selected,
+            rows,
+            unusedExistingIndexes,
+          );
+          // Keep saved allocation line id + edited amounts on re-select.
+          if (existingIdx >= 0) {
+            const existing = rows[existingIdx];
+            if (existing) return existing;
+          }
+          return normalizeAllocationLine(selected);
+        });
       setRows(next);
-      setSavedHeader(null);
+      // Keep savedHeader so edit remains an update (not a new create).
       setIsModalOpen(false);
       setIsOpeningDocumentFromModal(false);
     },
-    [],
+    [rows],
   );
 
   const removeAllocationRow = (rowIndex: number) => {
@@ -1006,16 +1113,51 @@ export default function DocumentAllocation() {
       return currentRows;
     }
 
+    // Multi-line journals share document_no; match each response row once by
+    // document_no + obj_sno (same identity payment/receipt use).
+    const unused = savedAllocations.map((_, idx) => idx);
+    const takeMatch = (row: DocumentAllocationRow): DocumentAllocationRow | null => {
+      const docNo = String(row.document_no ?? "").trim();
+      if (!docNo) return null;
+      const objSno = String(row.obj_sno ?? "").trim();
+
+      let unusedPos = -1;
+      if (objSno !== "") {
+        unusedPos = unused.findIndex((savedIdx) => {
+          const a = savedAllocations[savedIdx];
+          return (
+            String(a?.document_no ?? "").trim() === docNo &&
+            String(a?.obj_sno ?? "").trim() === objSno
+          );
+        });
+      }
+      // Fallback for lines without obj_sno: first unused same document_no.
+      if (unusedPos < 0) {
+        unusedPos = unused.findIndex((savedIdx) => {
+          const a = savedAllocations[savedIdx];
+          if (String(a?.document_no ?? "").trim() !== docNo) return false;
+          // Prefer response rows that also lack obj_sno when current row lacks it.
+          if (objSno === "") {
+            return String(a?.obj_sno ?? "").trim() === "";
+          }
+          return true;
+        });
+      }
+      if (unusedPos < 0) return null;
+      const [savedIdx] = unused.splice(unusedPos, 1);
+      return savedAllocations[savedIdx] ?? null;
+    };
+
     return currentRows.map((r) => {
-      const match = savedAllocations.find(
-        (a) =>
-          (a.document_no ?? "").trim() !== "" &&
-          String(a.document_no ?? "") === String(r.document_no ?? ""),
-      );
+      const match = takeMatch(r);
       if (!match) return r;
 
+      // Prefer current row Dr/Cr (from outstanding) so a minimal save response
+      // cannot flip sides via a stale conflicting field.
+      const resolvedDrCr = resolveRowDrCr(r) || resolveRowDrCr(match);
+
       // Save response allocation rows are minimal; keep existing display fields and just refresh ids + amounts.
-      return {
+      return normalizeAllocationLine({
         ...r,
         id: match.id ?? r.id,
         day_book_id: match.day_book_id ?? r.day_book_id,
@@ -1023,15 +1165,19 @@ export default function DocumentAllocation() {
         roe: match.roe ?? r.roe,
         account_code: match.account_code ?? r.account_code,
         obj_sno: match.obj_sno ?? r.obj_sno,
-        Dr_Cr: match.Dr_Cr ?? match.dr_cr ?? r.Dr_Cr ?? r.dr_cr,
-        outstanding_amount: match.amount ?? r.outstanding_amount ?? r.amount,
+        Dr_Cr: resolvedDrCr || undefined,
+        dr_cr: resolvedDrCr || undefined,
+        // Keep UI outstanding locals; only take response amounts when present
+        // without wiping the side already shown to the user.
+        outstanding_amount:
+          r.outstanding_amount ?? match.amount ?? r.amount,
         outstanding_local_amount:
-          match.amount_in_local ??
           r.outstanding_local_amount ??
+          match.amount_in_local ??
           r.amount_in_local,
-        amount: match.amount ?? r.amount,
-        amount_in_local: match.amount_in_local ?? r.amount_in_local,
-      };
+        amount: r.amount ?? match.amount,
+        amount_in_local: r.amount_in_local ?? match.amount_in_local,
+      });
     });
   };
 
@@ -1042,8 +1188,14 @@ export default function DocumentAllocation() {
         const amountStr = r.outstanding_amount ?? r.amount ?? "";
         const amountNum = parseDecimal(String(amountStr)) ?? 0;
         const roeNum = parseDecimal(String(r.roe ?? "")) ?? 0;
-        const localNum = roeNum * amountNum;
-        const drCr = String(r.Dr_Cr ?? r.dr_cr ?? "").trim();
+        // Outstanding local is not always roe*amount (API can carry a true
+        // outstanding local). Preserve it unless the user cleared it.
+        const existingLocal = parseDecimal(
+          String(r.outstanding_local_amount ?? r.amount_in_local ?? ""),
+        );
+        const localNum =
+          existingLocal != null ? existingLocal : roeNum * amountNum;
+        const drCr = resolveRowDrCr(r);
 
         const payloadRow: Record<string, unknown> = {
           day_book_id: r.day_book_id ?? null,
@@ -1343,17 +1495,37 @@ export default function DocumentAllocation() {
         normalizeAllocationLine,
       );
       setHasFetched(true);
-      if (list.length === 0) {
-        setRows([]);
+
+      // Keep current allocation lines that are no longer in outstanding (still
+      // editable/unselectable on edit) so Get can add missed docs without
+      // forcing a full re-select.
+      const unusedOutstandingIndexes = list.map((_, idx) => idx);
+      const missingFromOutstanding: DocumentAllocationRow[] = [];
+      for (const row of rows) {
+        const matchedIdx = takeMatchingAllocationIndex(
+          row,
+          list,
+          unusedOutstandingIndexes,
+        );
+        if (matchedIdx < 0 && String(row.document_no ?? "").trim() !== "") {
+          missingFromOutstanding.push(row);
+        }
+      }
+      const modalList = [...missingFromOutstanding, ...list];
+
+      if (modalList.length === 0) {
+        if (!hasSavedId) {
+          setRows([]);
+          setSavedHeader(null);
+        }
         setFetchedRows([]);
-        setSavedHeader(null);
         ToastNotification({
           type: "info",
           message: "No documents found for the selected account.",
         });
         return;
       }
-      setFetchedRows(list);
+      setFetchedRows(modalList);
       setIsModalOpen(true);
     } catch {
       ToastNotification({
@@ -2031,7 +2203,7 @@ export default function DocumentAllocation() {
                         {/* Dynamic rows */}
                         {rows.map((row, index) => (
                           <Grid
-                            key={row.id ?? index}
+                            key={`${allocationListRowKey(row)}|${row.id ?? index}`}
                             w="100%"
                             gutter="xs"
                             mt={index !== 0 ? "sm" : 0}

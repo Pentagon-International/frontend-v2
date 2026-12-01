@@ -268,7 +268,7 @@ export default function OutstandingDocumentsSelectModal<
             onClick={handleApply}
             disabled={selectedCount === 0}
           >
-            Select
+            Select{selectedCount > 0 ? ` (${selectedCount})` : ""}
           </Button>
         </Group>
       </>
@@ -304,17 +304,29 @@ export default function OutstandingDocumentsSelectModal<
       ) : (
         <SelectDocumentModalLayout
           toolbar={
-            <SelectDocumentModalToolbar
-              searchValue={search}
-              onSearchChange={setSearch}
-              searchPlaceholder={searchPlaceholder}
-              selectedFile={file}
-              onFileChange={setFile}
-              onSelectDocuments={() => {
-                void handleSelectDocumentsFromSearchOrFile();
-              }}
-              selectDocumentsLoading={selectingFromFile}
-            />
+            <>
+              <Group justify="space-between" align="center" mb="sm" wrap="wrap">
+                <Text size="sm" fw={600} c="#105476">
+                  {selectedCount} document{selectedCount === 1 ? "" : "s"}{" "}
+                  selected
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {documents.length} document
+                  {documents.length === 1 ? "" : "s"} available
+                </Text>
+              </Group>
+              <SelectDocumentModalToolbar
+                searchValue={search}
+                onSearchChange={setSearch}
+                searchPlaceholder={searchPlaceholder}
+                selectedFile={file}
+                onFileChange={setFile}
+                onSelectDocuments={() => {
+                  void handleSelectDocumentsFromSearchOrFile();
+                }}
+                selectDocumentsLoading={selectingFromFile}
+              />
+            </>
           }
           footer={footer}
         >
