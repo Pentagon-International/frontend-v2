@@ -106,6 +106,7 @@ import {
   isPartyGstUnregistered,
   isPrqGstChargeName,
   isPrqTdsChargeRow,
+  isPrqTdsLedgerChargeRow,
   resolvePartyTdsSectionCode,
   resolveStateCodeFromPartyAddress,
   splitPrqChargesForSupplierInvoiceAgentInv,
@@ -960,8 +961,10 @@ function mapPaymentRequestChargeToSupplierRow(
   const accountCode = String(c.account_code ?? "").trim();
   const accountName = String(c.account_name ?? "").trim();
   const isGstRow = isGstChargeRow(chargeName);
-  const isTdsRow =
-    (c.charge_id == null || c.charge_id === "") && accountCode !== "";
+  // Direct-account PRQ rows (no charge_id, account filled, SAC/qty/amt-unit)
+  // are operational — keep CRN "Cost" so they are not treated as TDS ledger
+  // rows downstream. Only genuine TDS rows get the blank CRN.
+  const isTdsRow = isPrqTdsLedgerChargeRow(c);
   const rawDrCr =
     c.Dr_Cr ?? c.Dr_cr ?? c.dr_cr ?? c.cn_r ?? c.cr_dr ?? c.Cr_Dr;
   const roe =

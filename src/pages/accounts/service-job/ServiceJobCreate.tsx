@@ -122,6 +122,7 @@ import {
   EMPTY_SERVICE_JOB_CARGO,
   EMPTY_SERVICE_JOB_CONTAINER,
   alignContainerAndCargoRows,
+  getServiceJobMissingHazFields,
   isSeaServiceJobCargoMode,
   mapCargoDetailsForPayload,
   mapCargoDetailsFromApi,
@@ -1536,6 +1537,8 @@ export default function ServiceJobCreate() {
   ]);
   const [commodityDescription, setCommodityDescription] = useState("");
   const [marksNo, setMarksNo] = useState("");
+  // Set on a blocked submit so haz fields show their mandatory errors.
+  const [showHazFieldErrors, setShowHazFieldErrors] = useState(false);
 
   const resetCargoState = useCallback(() => {
     setContainers([{ ...EMPTY_SERVICE_JOB_CONTAINER }]);
@@ -1710,11 +1713,18 @@ export default function ServiceJobCreate() {
         mbl_date: readMblDate(job, house),
         etd: parseJobDateField(job.etd ?? house?.etd),
         eta: parseJobDateField(job.eta ?? house?.eta),
-        job_date: resolveServiceJobDate(
-          svc?.import_export,
-          parseJobDateField(job.etd ?? house?.etd),
-          parseJobDateField(job.eta ?? house?.eta),
-        ),
+        // Prefer the stored job_date — it is editable (accounts/admin) and may
+        // differ from ETD/ETA. Deriving it here discarded the saved value on
+        // every hydration (initial load and the refetch after save), so the UI
+        // reverted to the old ETD/ETA-derived date. Fall back to the derived
+        // date only when no job_date was ever stored (e.g. quotation prefill).
+        job_date:
+          parseJobDateField(job.job_date ?? house?.job_date) ??
+          resolveServiceJobDate(
+            svc?.import_export,
+            parseJobDateField(job.etd ?? house?.etd),
+            parseJobDateField(job.eta ?? house?.eta),
+          ),
       });
 
       partyDetailsForm.setValues({
@@ -2443,6 +2453,22 @@ export default function ServiceJobCreate() {
       });
       return;
     }
+    // Haz = Yes → UN No / Class / PKG Group are mandatory (job pages parity).
+    // Skipped when read-only (closed jobs use Update only for documents and
+    // their cargo cannot be edited to fill legacy gaps).
+    const missingHazFields = isReadOnly
+      ? []
+      : getServiceJobMissingHazFields(cargoDetails);
+    if (missingHazFields.length > 0) {
+      setShowHazFieldErrors(true);
+      setActiveTab(CARGO_DETAILS_TAB);
+      ToastNotification({
+        type: "error",
+        message: `Please fill the required haz fields: ${missingHazFields.join(", ")}`,
+      });
+      return;
+    }
+    setShowHazFieldErrors(false);
     setIsSubmitting(true);
     try {
       const payload = buildPayload();
@@ -3096,6 +3122,7 @@ export default function ServiceJobCreate() {
             onCommodityDescriptionChange={setCommodityDescription}
             marksNo={marksNo}
             onMarksNoChange={setMarksNo}
+            showHazErrors={showHazFieldErrors}
           />
         </Tabs.Panel>
 

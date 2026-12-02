@@ -527,6 +527,59 @@ export function isPrqTdsChargeRow(charge: Record<string, unknown>): boolean {
   );
 }
 
+/**
+ * True only for genuine TDS ledger rows — not direct-account operational rows.
+ *
+ * `isPrqTdsChargeRow` alone (no `charge_id` + `account_code`) also matches
+ * direct-account PRQ charges, which are entered via the Account dropdown
+ * instead of Charge Master. Those rows are operational: they carry a SAC
+ * (`tax_code` on form rows, `sac_code` on API rows), unit/qty or amt/unit
+ * drivers, and same-row GST. The PRQ API does not round-trip the form's
+ * `is_tds_row: false` marker, so without these guards a direct-account PRQ
+ * was emptied out of the taxable/non-taxable split on PRQ → CRJ.
+ * Mirrors `isChargeTdsRow` (Payment Request) / `isSupplierTdsChargeRow` (SI).
+ */
+export function isPrqTdsLedgerChargeRow(
+  charge: Record<string, unknown>,
+): boolean {
+  if (charge.is_tds_row === true) return true;
+  // Direct-account / charge-master operational rows are explicitly non-TDS.
+  if (charge.is_tds_row === false) return false;
+  const raw =
+    charge.is_tds_calcualted_record ?? charge.is_tds_calculated_record;
+  if (raw === true || raw === 1) return true;
+  if (raw === false || raw === 0) return false;
+  const normalized = String(raw ?? "")
+    .trim()
+    .toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  // Account + SAC / unit / qty / amt-unit rows are operational charges.
+  if (
+    String(charge.tax_code ?? "").trim() !== "" ||
+    String(charge.sac_code ?? "").trim() !== ""
+  ) {
+    return false;
+  }
+  if (String(charge.unit_code ?? "").trim() !== "") return false;
+  if (charge.no_of_unit != null && Number(charge.no_of_unit) > 0) return false;
+  if (charge.no_of_units != null && Number(charge.no_of_units) > 0) {
+    return false;
+  }
+  if (
+    charge.amount_per_unit != null &&
+    Number(charge.amount_per_unit) > 0
+  ) {
+    return false;
+  }
+  // Bare account-only ledger rows (no operational drivers) are TDS.
+  return isPrqTdsChargeRow(charge);
+}
+
 function parsePrqChargeAmount(value: unknown): number | null {
   if (value == null || value === "") return null;
   const amount = Number(value);
@@ -559,6 +612,8 @@ export type PrqAgentInvAmountSplit = {
  * GST charge local amounts feed the CGST/SGST/IGST fields and the remaining
  * ("actual") charge local amounts feed Taxable Amount. With no GST rows at
  * all, that local-amount total becomes the Non Taxable Amount instead.
+ * Charge-master and direct-account rows both count as actual charges; only
+ * GST and genuine TDS ledger rows are excluded from the taxable split.
  * Charge rows are carried over as-is.
  */
 export function splitPrqChargesForSupplierInvoiceAgentInv(
@@ -606,7 +661,12 @@ export function splitPrqChargesForSupplierInvoiceAgentInv(
       continue;
     }
 
-    if (isPrqTdsChargeRow(charge)) continue;
+    // Skip only genuine TDS ledger rows. Direct-account rows (no charge_id,
+    // account filled, with SAC/qty/amt-unit) are operational and must feed
+    // Taxable / Non Taxable — the raw isPrqTdsChargeRow check dropped them,
+    // leaving the Agent INV/CRN middle section blank for direct-account PRQs
+    // (PRQ header `amount` is null, so the fallback total could not rescue it).
+    if (isPrqTdsLedgerChargeRow(charge)) continue;
 
     // Defensive: when GST ChargeMaster rows are absent, use same-row GST.
     const rowCgst = parsePrqChargeAmount(charge.cgst);

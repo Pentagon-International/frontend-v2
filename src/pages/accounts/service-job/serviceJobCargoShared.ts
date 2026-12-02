@@ -32,6 +32,10 @@ export type ServiceJobCargoDetail = {
   volume: HouseCargoWeightValue;
   chargeable_weight: HouseCargoWeightValue;
   haz: boolean | null;
+  /** Subsequent haz fields — only shown/sent when `haz === true` (job pages). */
+  un_no: string;
+  class_name: string;
+  pkg_group: string;
 };
 
 export const EMPTY_SERVICE_JOB_CONTAINER: ServiceJobContainerDetail = {
@@ -51,6 +55,9 @@ export const EMPTY_SERVICE_JOB_CARGO: ServiceJobCargoDetail = {
   volume: null,
   chargeable_weight: null,
   haz: null,
+  un_no: "",
+  class_name: "",
+  pkg_group: "",
 };
 
 export function isEmptyServiceJobContainer(
@@ -67,6 +74,29 @@ export function isEmptyServiceJobContainer(
   );
 }
 
+/**
+ * Haz = Yes makes UN No / Class / PKG Group mandatory (parity with
+ * jobRequiredFields on the job house pages). Returns e.g.
+ * ["Cargo 1: UN No", "Cargo 1: Class"] for every missing field.
+ */
+export function getServiceJobMissingHazFields(
+  cargoDetails: ServiceJobCargoDetail[],
+): string[] {
+  const missing: string[] = [];
+  cargoDetails.forEach((cargo, index) => {
+    if (cargo.haz !== true) return;
+    const prefix = `Cargo ${index + 1}`;
+    if (!String(cargo.un_no ?? "").trim()) missing.push(`${prefix}: UN No`);
+    if (!String(cargo.class_name ?? "").trim()) {
+      missing.push(`${prefix}: Class`);
+    }
+    if (!String(cargo.pkg_group ?? "").trim()) {
+      missing.push(`${prefix}: PKG Group`);
+    }
+  });
+  return missing;
+}
+
 export function isEmptyServiceJobCargo(cargo: ServiceJobCargoDetail): boolean {
   return (
     cargo.id == null &&
@@ -75,7 +105,10 @@ export function isEmptyServiceJobCargo(cargo: ServiceJobCargoDetail): boolean {
     cargo.no_of_packages == null &&
     cargo.gross_weight == null &&
     cargo.volume == null &&
-    cargo.haz == null
+    cargo.haz == null &&
+    String(cargo.un_no ?? "").trim() === "" &&
+    String(cargo.class_name ?? "").trim() === "" &&
+    String(cargo.pkg_group ?? "").trim() === ""
   );
 }
 
@@ -269,6 +302,9 @@ export function mapCargoDetailsFromApi(
       ),
       chargeable_weight: importHouseCargoWeightFromApi(cargo.chargeable_weight),
       haz: mapHazFromApi(cargo.haz),
+      un_no: String(cargo.un_no ?? ""),
+      class_name: String(cargo.class_name ?? cargo.class ?? ""),
+      pkg_group: String(cargo.pkg_group ?? ""),
     };
   });
 }
@@ -323,7 +359,10 @@ export function mapCargoDetailsForPayload(
         cargo.no_of_packages != null ||
         cargo.gross_weight != null ||
         cargo.volume != null ||
-        cargo.haz != null
+        cargo.haz != null ||
+        String(cargo.un_no ?? "").trim() !== "" ||
+        String(cargo.class_name ?? "").trim() !== "" ||
+        String(cargo.pkg_group ?? "").trim() !== ""
       );
     })
     .map((cargo) => {
@@ -349,6 +388,11 @@ export function mapCargoDetailsForPayload(
           weightUnit,
         ),
         haz: cargo.haz,
+        // Subsequent haz fields — job pages send them only when haz is Yes,
+        // otherwise null so a Haz Yes→No change clears them on the backend.
+        un_no: cargo.haz === true ? cargo.un_no || null : null,
+        class_name: cargo.haz === true ? cargo.class_name || null : null,
+        pkg_group: cargo.haz === true ? cargo.pkg_group || null : null,
         package_type: packageCode || "",
         package_type_code: packageCode,
       };

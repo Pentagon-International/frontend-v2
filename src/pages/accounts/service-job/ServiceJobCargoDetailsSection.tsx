@@ -41,6 +41,8 @@ type ServiceJobCargoDetailsSectionProps = {
   onCommodityDescriptionChange: (value: string) => void;
   marksNo: string;
   onMarksNoChange: (value: string) => void;
+  /** After a blocked submit, show mandatory errors on empty haz fields. */
+  showHazErrors?: boolean;
 };
 
 export function ServiceJobCargoDetailsSection({
@@ -54,10 +56,14 @@ export function ServiceJobCargoDetailsSection({
   onCommodityDescriptionChange,
   marksNo,
   onMarksNoChange,
+  showHazErrors = false,
 }: ServiceJobCargoDetailsSectionProps) {
   const showContainers = isSeaServiceJobCargoMode(cargoMode);
   const weightUnit = cargoMode === "AIR" ? "air" : "ocean";
   const packageTypeOptions = usePackageTypeOptions();
+  // Subsequent haz columns (job pages / HouseCreate): visible when any
+  // cargo row has Haz = Yes.
+  const showHazDetailsCols = cargoDetails.some((c) => c.haz === true);
   const rowCount = showContainers
     ? Math.max(containers.length, cargoDetails.length, 1)
     : Math.max(cargoDetails.length, 1);
@@ -159,6 +165,80 @@ export function ServiceJobCargoDetailsSection({
     },
     [cargoDetails, onCargoDetailsChange, padCargo, weightUnit],
   );
+
+  // Haz = Yes reveals UN No / Class / PKG Group (same fields & order as job
+  // house pages). Non-haz rows optionally keep blank cells so columns align.
+  const renderHazDetailFields = (
+    cargo: ServiceJobCargoDetail,
+    index: number,
+    span: number,
+    options?: { withLabels?: boolean; blankForNonHaz?: boolean },
+  ) => {
+    if (cargo.haz !== true) {
+      if (!options?.blankForNonHaz) return null;
+      return (
+        <>
+          <Grid.Col span={span} />
+          <Grid.Col span={span} />
+          <Grid.Col span={span} />
+        </>
+      );
+    }
+    const label = (text: string) =>
+      options?.withLabels ? text : undefined;
+    // Mandatory when Haz is Yes — asterisk with the label, inline error
+    // after a blocked submit (clears as soon as the field is filled).
+    const hazError = (value: string, fieldLabel: string) =>
+      showHazErrors && !String(value ?? "").trim()
+        ? `${fieldLabel} is required when Haz is Yes`
+        : undefined;
+    return (
+      <>
+        <Grid.Col span={span}>
+          <FormTextInput
+            label={label("UN No")}
+            withAsterisk={options?.withLabels}
+            placeholder="UN No"
+            format="normal"
+            readOnly={readOnly}
+            value={cargo.un_no || ""}
+            error={hazError(cargo.un_no, "UN No")}
+            onChange={(e) =>
+              updateCargo(index, { un_no: e.currentTarget.value })
+            }
+          />
+        </Grid.Col>
+        <Grid.Col span={span}>
+          <FormTextInput
+            label={label("Class")}
+            withAsterisk={options?.withLabels}
+            placeholder="Class"
+            format="normal"
+            readOnly={readOnly}
+            value={cargo.class_name || ""}
+            error={hazError(cargo.class_name, "Class")}
+            onChange={(e) =>
+              updateCargo(index, { class_name: e.currentTarget.value })
+            }
+          />
+        </Grid.Col>
+        <Grid.Col span={span}>
+          <FormTextInput
+            label={label("PKG Group")}
+            withAsterisk={options?.withLabels}
+            placeholder="PKG Group"
+            format="normal"
+            readOnly={readOnly}
+            value={cargo.pkg_group || ""}
+            error={hazError(cargo.pkg_group, "PKG Group")}
+            onChange={(e) =>
+              updateCargo(index, { pkg_group: e.currentTarget.value })
+            }
+          />
+        </Grid.Col>
+      </>
+    );
+  };
 
   const addRow = useCallback(() => {
     if (showContainers) {
@@ -319,13 +399,21 @@ export function ServiceJobCargoDetailsSection({
           value={
             cargo.haz === true ? "Yes" : cargo.haz === false ? "No" : null
           }
-          onChange={(value) =>
+          onChange={(value) => {
+            const nextHaz =
+              value === "Yes" ? true : value === "No" ? false : null;
             updateCargo(index, {
-              haz: value === "Yes" ? true : value === "No" ? false : null,
-            })
-          }
+              haz: nextHaz,
+              // Clear subsequent haz fields when Haz is not Yes (job pages).
+              ...(nextHaz !== true
+                ? { un_no: "", class_name: "", pkg_group: "" }
+                : {}),
+            });
+          }}
         />
       </Grid.Col>
+      {showHazDetailsCols &&
+        renderHazDetailFields(cargo, index, 1.8, { blankForNonHaz: true })}
       <Grid.Col span={1}>{renderRowActions(index)}</Grid.Col>
     </>
   );
@@ -576,21 +664,29 @@ export function ServiceJobCargoDetailsSection({
                               ? "No"
                               : null
                         }
-                        onChange={(value) =>
+                        onChange={(value) => {
+                          const nextHaz =
+                            value === "Yes"
+                              ? true
+                              : value === "No"
+                                ? false
+                                : null;
                           updateCargo(index, {
-                            haz:
-                              value === "Yes"
-                                ? true
-                                : value === "No"
-                                  ? false
-                                  : null,
-                          })
-                        }
+                            haz: nextHaz,
+                            // Clear subsequent haz fields when Haz is not Yes.
+                            ...(nextHaz !== true
+                              ? { un_no: "", class_name: "", pkg_group: "" }
+                              : {}),
+                          });
+                        }}
                       />
                     </Box>
                     {renderRowActions(index)}
                   </Group>
                 </Grid.Col>
+                {renderHazDetailFields(cargo, index, 2, {
+                  withLabels: showLabels,
+                })}
               </Grid>
             );
           })
@@ -619,6 +715,19 @@ export function ServiceJobCargoDetailsSection({
               <Grid.Col span={1.8}>
                 <RequiredLabel label="Haz" required={false} />
               </Grid.Col>
+              {showHazDetailsCols && (
+                <>
+                  <Grid.Col span={1.8}>
+                    <RequiredLabel label="UN No" required />
+                  </Grid.Col>
+                  <Grid.Col span={1.8}>
+                    <RequiredLabel label="Class" required />
+                  </Grid.Col>
+                  <Grid.Col span={1.8}>
+                    <RequiredLabel label="PKG Group" required />
+                  </Grid.Col>
+                </>
+              )}
               <Grid.Col span={1}>
                 {!readOnly && (
                   <RequiredLabel label="Actions" required={false} />
