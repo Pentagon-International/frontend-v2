@@ -225,6 +225,12 @@ type PaymentRequestTaxBreakup = {
     currency_code?: string;
     currency_id?: number | string;
     job_id?: string;
+    /** Breakup may echo ops job as shipment_no (PRQ path). */
+    shipment_no?: string;
+    account_code?: string;
+    account_name?: string;
+    subledger_code?: string;
+    narration?: string;
   }>;
   cgst_total?: string | number;
   sgst_total?: string | number;
@@ -3316,6 +3322,12 @@ function PaymentRequest() {
           ? stateForEnrich
           : null,
       );
+      // SI parity: fall back to first enriched-ops Job Id when breakup omits it
+      // (same as CRJ defaultTaxShipmentNo from enriched charges).
+      const defaultTaxJobNo =
+        enrichedOps
+          .map((c) => String(c.job_no ?? "").trim())
+          .find((s) => s.length > 0) ?? "";
       // Skip zero-value GST rows — do not append 0% / 0.00 tax lines.
       const gstCharges: ChargeItem[] = sacWiseTotals
         .filter((item) => {
@@ -3352,6 +3364,10 @@ function PaymentRequest() {
             item.currency_id !== undefined && item.currency_id !== null
               ? String(item.currency_id)
               : "";
+          // Breakup job_id / shipment_no first; else first ops Job Id (CRJ shipment fill).
+          const breakupJob = String(
+            item.job_id ?? item.shipment_no ?? "",
+          ).trim();
           return {
             ...emptyCharge(),
             charge_id:
@@ -3360,7 +3376,12 @@ function PaymentRequest() {
                 : null,
             charge_code: String(item.charge_code ?? ""),
             charge_name: String(item.charge_name ?? ""),
-            job_no: String(item.job_id ?? ""),
+            // CRJ fills GL/SL/narration from breakup onto GST ChargeMaster rows.
+            account_code: String(item.account_code ?? ""),
+            account_name: String(item.account_name ?? ""),
+            subledger_code: String(item.subledger_code ?? ""),
+            narration: String(item.narration ?? ""),
+            job_no: breakupJob || defaultTaxJobNo,
             cn_r: String(item.Dr_Cr ?? ""),
             Dr_Cr: normalizeChargeDrCr(item.Dr_Cr),
             currency: currencyCode,
@@ -3786,10 +3807,11 @@ function PaymentRequest() {
     shouldApproveRef.current = false;
     shouldRejectRef.current = false;
 
-    // Charge selected without Job Id → infield error (create/edit)
+    // Charge selected without Job Id → infield error (create/edit).
+    // GST/TDS rows do not need Job Id (SI: GST breakup rows skip shipment).
     const missingJobErrors: Record<number, Record<string, string>> = {};
     (values.charges ?? []).forEach((c, index) => {
-      if (isChargeTdsRow(c)) return;
+      if (isChargeTdsRow(c) || isChargeTaxRow(c)) return;
       if (c.charge_id != null && String(c.job_no ?? "").trim() === "") {
         missingJobErrors[index] = {
           ...(missingJobErrors[index] ?? {}),
