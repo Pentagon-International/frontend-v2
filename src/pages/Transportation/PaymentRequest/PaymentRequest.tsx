@@ -2710,6 +2710,8 @@ function PaymentRequest() {
       }
       // India: sync local only. Clear same-row GST when SAC removed; otherwise
       // keep values set by Calculate GST (do not live-recompute from rates).
+      // India: sync local only. Clear same-row GST when SAC removed; otherwise
+      // keep values set by Calculate GST (do not live-recompute from rates).
       if (
         showGstTax &&
         !isChargeTaxRow(row) &&
