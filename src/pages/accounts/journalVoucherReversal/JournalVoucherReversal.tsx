@@ -438,7 +438,8 @@ function JournalVoucherReversal() {
     if (!isReversalMode) {
       setSaveResponse({
         id: d.id,
-        journal_no: d.document_no ?? "",
+        // Reverse voucher's own number (document_no is the original JV link)
+        journal_no: d.journal_no ?? "",
         status: d.status ?? "",
       });
     }
@@ -716,7 +717,7 @@ function JournalVoucherReversal() {
               status: d.status,
             });
             form.setFieldValue("document_id", String(d.id));
-            form.setFieldValue("journal_no", d.journal_no ?? "");
+            // Keep form.journal_no as the original JV reference for document_no payload
           }
           ToastNotification({
             message: "Journal voucher saved successfully",
@@ -778,7 +779,7 @@ function JournalVoucherReversal() {
               status: "POSTED",
             });
             form.setFieldValue("document_id", String(d.id));
-            form.setFieldValue("journal_no", d.journal_no ?? "");
+            // Keep form.journal_no as the original JV reference for document_no payload
             form.setFieldValue("status", "POSTED");
           }
           ToastNotification({
