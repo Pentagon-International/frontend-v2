@@ -3171,8 +3171,9 @@ function HouseCreate() {
         JSON.stringify(existingHousingDetails),
       );
 
-      // Safely replace the updated house
+      // Preserve server-only fields not on the form (e.g. status)
       updatedHousingDetails[editIndex] = {
+        ...updatedHousingDetails[editIndex],
         ...housingDetail,
         cargo_details: [...housingDetail.cargo_details], // ensure fresh arrays
         charges: [...housingDetail.charges],

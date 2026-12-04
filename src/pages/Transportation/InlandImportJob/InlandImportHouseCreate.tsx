@@ -2716,9 +2716,12 @@ function HouseCreate() {
     let updatedHousingDetails: typeof existingHousingDetails;
 
     if (isEditMode && editIndex !== undefined) {
-      // Replace the existing item at editIndex
+      // Preserve server-only fields not on the form (e.g. status)
       updatedHousingDetails = [...existingHousingDetails];
-      updatedHousingDetails[editIndex] = housingDetail;
+      updatedHousingDetails[editIndex] = {
+        ...updatedHousingDetails[editIndex],
+        ...housingDetail,
+      };
     } else {
       // Add new housing detail
       updatedHousingDetails = [...existingHousingDetails, housingDetail];
