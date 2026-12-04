@@ -112,6 +112,8 @@ import {
   getMeaningfulHouseCharges,
   resolveHouseChargeMasterId,
 } from "../../../utils/houseChargesPayload";
+import { resolveJobAgentAddress } from "../../../utils/resolveJobAgentAddress";
+import { collectAgentChargesFromHousings } from "../../../utils/collectAgentInvoiceCharges";
 import dayjs from "dayjs";
 import {
   formatLocalDateTime,
@@ -180,6 +182,10 @@ type SalespersonsResponse = { data?: SalespersonData[] };
 type ServiceJobFormValues = {
   service_id: string;
   pp_cc: string;
+  /** Destination agent customer_code (Ocean Export master `agent` / `origin_agent`). */
+  origin_agent: string;
+  agent_name: string;
+  agent_address: string;
   origin_code: string;
   origin_name: string;
   destination_code: string;
@@ -1476,6 +1482,9 @@ export default function ServiceJobCreate() {
     initialValues: {
       service_id: "",
       pp_cc: "Collect",
+      origin_agent: "",
+      agent_name: "",
+      agent_address: "",
       origin_code: "",
       origin_name: "",
       destination_code: "",
@@ -1698,6 +1707,16 @@ export default function ServiceJobCreate() {
           house?.pp_cc,
           house?.freight,
         ),
+        // Destination Agent is master-level (Ocean Export pattern)
+        origin_agent: String(
+          job.agent_code ??
+            job.origin_agent_code ??
+            job.origin_agent ??
+            job.agent ??
+            "",
+        ),
+        agent_name: String(job.agent_name ?? job.origin_agent_name ?? ""),
+        agent_address: resolveJobAgentAddress(job, [house]),
         origin_code: String(job.origin_code ?? house?.origin_code ?? ""),
         origin_name: String(job.origin_name ?? house?.origin_name ?? ""),
         destination_code: String(
@@ -2113,6 +2132,10 @@ export default function ServiceJobCreate() {
         ? Number(form.values.service_id)
         : null,
       pp_cc: form.values.pp_cc || "Collect",
+      // Master-level Destination Agent (Ocean Export: agent = customer_code)
+      agent: form.values.origin_agent || null,
+      agent_name: form.values.agent_name || null,
+      agent_address: form.values.agent_address || null,
       origin_code: form.values.origin_code || null,
       destination_code: form.values.destination_code || null,
       etd: formatJobDateForPayload(form.values.etd, mode),
@@ -2218,6 +2241,69 @@ export default function ServiceJobCreate() {
       },
     });
   }, [editPath, housingDetailForInvoice, jobData, navigate, transportMode]);
+
+  const handleCreateAgentInvoice = useCallback(() => {
+    const agentCode = String(form.values.origin_agent ?? "").trim();
+    const agentName = String(form.values.agent_name ?? "").trim();
+    const agentAddress = String(form.values.agent_address ?? "").trim();
+
+    const houseForInvoice: Record<string, unknown> = {
+      ...housingDetailForInvoice,
+      ...(agentCode
+        ? {
+            origin_agent: agentCode,
+            agent_code: agentCode,
+          }
+        : {}),
+      ...(agentName ? { agent_name: agentName } : {}),
+      ...(agentAddress ? { agent_address: agentAddress } : {}),
+    };
+
+    const allCollectCharges = collectAgentChargesFromHousings([
+      houseForInvoice,
+    ]);
+    const housingDetailsForInvoice = [
+      {
+        ...houseForInvoice,
+        charges: allCollectCharges,
+      },
+    ];
+
+    const jobForInvoice: Record<string, unknown> = {
+      ...(jobData ?? {}),
+      ...(agentCode
+        ? {
+            agent: agentCode,
+            agent_code: agentCode,
+            origin_agent: agentCode,
+          }
+        : {}),
+      ...(agentName ? { agent_name: agentName } : {}),
+      ...(agentAddress ? { agent_address: agentAddress } : {}),
+    };
+
+    navigate("/service-job/invoice", {
+      state: {
+        serviceType: getInvoiceServiceType(transportMode),
+        hawbDetails: housingDetailsForInvoice,
+        housingDetails: housingDetailsForInvoice,
+        is_agent: true,
+        fromJobLevel: true,
+        returnTo: editPath,
+        returnToState: { job: jobData },
+        job: jobForInvoice,
+      },
+    });
+  }, [
+    editPath,
+    form.values.agent_address,
+    form.values.agent_name,
+    form.values.origin_agent,
+    housingDetailForInvoice,
+    jobData,
+    navigate,
+    transportMode,
+  ]);
 
   const handleCreateSupplierInvoice = useCallback(
     (rcm = false) => {
@@ -2671,6 +2757,46 @@ export default function ServiceJobCreate() {
                   >
                     Job Cost Sheet
                   </Menu.Item>
+                  {(jobData as { id?: number } | null)?.id != null && (
+                    <Menu.Item
+                      leftSection={
+                        <Box
+                          style={{
+                            backgroundColor: "#E7F5FF",
+                            borderRadius: "6px",
+                            padding: "6px",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <IconFileInvoice size={16} color="#105476" />
+                        </Box>
+                      }
+                      styles={{
+                        item: {
+                          fontFamily: "Inter",
+                          fontSize: "13px",
+                          fontWeight: 500,
+                          borderRadius: "6px",
+                          padding: "10px 12px",
+                          marginBottom: "4px",
+                          "&:hover": {
+                            backgroundColor: "#F8F9FA",
+                          },
+                        },
+                        itemLabel: {
+                          fontFamily: "Inter",
+                          fontSize: "13px",
+                          fontWeight: 500,
+                          color: "#424242",
+                        },
+                      }}
+                      onClick={handleCreateAgentInvoice}
+                    >
+                      Create Agent Invoice
+                    </Menu.Item>
+                  )}
                   <SendForVerificationMenuItem
                     jobId={(jobData as { id?: number } | null)?.id}
                     getShipmentIds={() => [houseMeta.shipment_id]}
@@ -2847,6 +2973,57 @@ export default function ServiceJobCreate() {
                       return isBlankRow ? { ...c, pp_cc: nextPpCc } : c;
                     });
                     chargesForm.setValues({ charges: nextCharges });
+                  }}
+                />
+              </Grid.Col>
+
+              <Grid.Col span={4}>
+                <SearchableSelect
+                  label="Agent"
+                  placeholder="Type agent name"
+                  apiEndpoint={URL.agent}
+                  searchFields={["customer_name", "customer_code"]}
+                  displayFormat={(item: Record<string, unknown>) => ({
+                    value: String(item.customer_code),
+                    label: String(item.customer_name),
+                  })}
+                  value={form.values.origin_agent || null}
+                  displayValue={form.values.agent_name || undefined}
+                  disabled={isReadOnly}
+                  dropdownZIndex={1000}
+                  returnOriginalData
+                  minSearchLength={2}
+                  onChange={(value, selectedData, originalData) => {
+                    form.setFieldValue("origin_agent", value || "");
+                    form.setFieldValue(
+                      "agent_name",
+                      selectedData?.label || "",
+                    );
+                    if (
+                      value &&
+                      originalData &&
+                      (originalData as Record<string, unknown>).addresses_data
+                    ) {
+                      const addressesData = (
+                        originalData as Record<string, unknown>
+                      ).addresses_data as Array<{
+                        id: number;
+                        address: string;
+                      }>;
+                      if (
+                        addressesData?.length > 0 &&
+                        addressesData[0].address
+                      ) {
+                        form.setFieldValue(
+                          "agent_address",
+                          addressesData[0].address,
+                        );
+                      } else {
+                        form.setFieldValue("agent_address", "");
+                      }
+                    } else {
+                      form.setFieldValue("agent_address", "");
+                    }
                   }}
                 />
               </Grid.Col>
