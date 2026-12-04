@@ -65,9 +65,11 @@ import {
 import {
   collectPartyStateOptions,
   extractPartyAddressesFromRecord,
+  extractPartyTdsSectionsFromRecord,
   findPrimaryPartyAddress,
   getPartyGstForStateId,
   getPartyGstFromPrimaryAddress,
+  resolvePartyTdsSectionCode,
   resolveStateCodeFromPartyAddress,
   type PartyAddressLike,
 } from "../../../utils/paymentRequestChargePrefill";
@@ -1304,7 +1306,10 @@ export default function SupplierInvoiceCreate({
     !!String(agentDisplayName ?? "").trim();
 
   const applyPartyAddressFields = useCallback(
-    (addresses: PartyAddressLike[] | null | undefined) => {
+    (
+      addresses: PartyAddressLike[] | null | undefined,
+      partyRecord?: unknown,
+    ) => {
       const normalized = Array.isArray(addresses) ? addresses : [];
       setPartyAddresses(normalized);
 
@@ -1318,8 +1323,15 @@ export default function SupplierInvoiceCreate({
         "customer_gst_no",
         getPartyGstFromPrimaryAddress(normalized),
       );
+      form.setFieldValue(
+        "tds_section_code",
+        resolvePartyTdsSectionCode(
+          extractPartyTdsSectionsFromRecord(partyRecord),
+          tdsSectionOptions,
+        ),
+      );
     },
-    [form, isIndiaUser, stateOptions],
+    [form, isIndiaUser, stateOptions, tdsSectionOptions],
   );
 
   const fetchVendorPartyAddresses = useCallback(
@@ -1337,15 +1349,22 @@ export default function SupplierInvoiceCreate({
           : Array.isArray((response as { data?: unknown[] })?.data)
             ? (response as { data: unknown[] }).data[0]
             : null;
+        form.setFieldValue(
+          "tds_section_code",
+          resolvePartyTdsSectionCode(
+            extractPartyTdsSectionsFromRecord(first),
+            tdsSectionOptions,
+          ),
+        );
         const fetchedAddresses = extractPartyAddressesFromRecord(first);
         if (fetchedAddresses.length > 0) {
-          applyPartyAddressFields(fetchedAddresses);
+          applyPartyAddressFields(fetchedAddresses, first);
         }
       } catch {
         // State/GST can be set manually if fetch fails.
       }
     },
-    [applyPartyAddressFields, vendorApiEndpoint],
+    [applyPartyAddressFields, form, tdsSectionOptions, vendorApiEndpoint],
   );
 
   useEffect(() => {
@@ -2859,11 +2878,19 @@ export default function SupplierInvoiceCreate({
                     if (isIndiaUser) {
                       form.setFieldValue("state_id", "");
                       form.setFieldValue("customer_gst_no", "");
+                      form.setFieldValue("tds_section_code", "");
                     }
                   } else {
+                    form.setFieldValue(
+                      "tds_section_code",
+                      resolvePartyTdsSectionCode(
+                        extractPartyTdsSectionsFromRecord(originalData),
+                        tdsSectionOptions,
+                      ),
+                    );
                     const addresses = extractPartyAddressesFromRecord(originalData);
                     if (addresses.length > 0) {
-                      applyPartyAddressFields(addresses);
+                      applyPartyAddressFields(addresses, originalData);
                     } else {
                       void fetchVendorPartyAddresses(String(value ?? ""));
                     }
