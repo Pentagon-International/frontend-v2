@@ -634,6 +634,10 @@ function AirExportJobCreate() {
     vendorInvoiceAutomationShipmentNo,
     setVendorInvoiceAutomationShipmentNo,
   ] = useState<string | null>(null);
+  const [
+    vendorInvoiceAutomationContext,
+    setVendorInvoiceAutomationContext,
+  ] = useState<import("../../../utils/vendorInvoiceAutomation").VendorInvoiceCreationContext>("job_master");
 
   const [
     paymentRequestAutomationShipmentNo,
@@ -652,7 +656,10 @@ function AirExportJobCreate() {
     setPaymentRequestAutomationShipmentNo(normalized);
   }, []);
 
-  const openVendorInvoiceAutomation = useCallback((shipmentNo: string) => {
+  const openVendorInvoiceAutomation = useCallback((
+    shipmentNo: string,
+    creation_context: import("../../../utils/vendorInvoiceAutomation").VendorInvoiceCreationContext = "job_master",
+  ) => {
     const normalized = shipmentNo.trim();
     if (!normalized) {
       ToastNotification({
@@ -661,6 +668,7 @@ function AirExportJobCreate() {
       });
       return;
     }
+    setVendorInvoiceAutomationContext(creation_context);
     setVendorInvoiceAutomationShipmentNo(normalized);
   }, []);
 
@@ -6437,7 +6445,11 @@ function AirExportJobCreate() {
       <VendorInvoiceAutomationModal
         opened={vendorInvoiceAutomationShipmentNo != null}
         shipmentNo={vendorInvoiceAutomationShipmentNo ?? ""}
-        onClose={() => setVendorInvoiceAutomationShipmentNo(null)}
+        creationContext={vendorInvoiceAutomationContext}
+        onClose={() => {
+          setVendorInvoiceAutomationShipmentNo(null);
+          setVendorInvoiceAutomationContext("job_master");
+        }}
       />
       <PaymentRequestAutomationModal
         opened={paymentRequestAutomationShipmentNo != null}

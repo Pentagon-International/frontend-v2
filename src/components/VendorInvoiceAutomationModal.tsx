@@ -19,9 +19,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Dropdown, SearchableSelect, SingleDateInput, ToastNotification } from "./index";
 import {
+  approvedAmountFromVendorCharges,
   buildVendorInvoiceOverrideDraft,
   buildVendorInvoiceStartPayload,
+  canSelectVendorInvoiceExpenseType,
+  differenceAmountFromApproved,
   extractSupplierInvoiceId,
+  filterIndirectExpenseEnrichmentError,
+  filterVendorInvoiceCandidateCharges,
+  formatVendorInvoiceAccountDisplay,
+  isIndirectExpenseContext,
+  isJobVendorInvoiceContext,
   isVendorInvoiceCreated,
   isVendorInvoiceCreationSettled,
   isVendorInvoiceExtracted,
@@ -30,11 +38,15 @@ import {
   isVendorInvoiceAlreadyCreated,
   getVendorInvoiceOverrideFieldErrors,
   hasVendorInvoiceOverrideFieldErrors,
+  mapCandidateChargesToOverrideCharges,
   normalizeVendorInvoiceDrCr,
   isVendorInvoiceAbortError,
   pollVendorInvoiceRecord,
   startVendorInvoiceCreation,
   uploadVendorInvoicePdf,
+  VENDOR_INVOICE_EXPENSE_TYPE_OPTIONS,
+  type VendorInvoiceCandidateCharge,
+  type VendorInvoiceCreationContext,
   type VendorInvoiceExtractedData,
   type VendorInvoiceFieldErrors,
   type VendorInvoiceOverrideDraft,
@@ -57,6 +69,19 @@ import {
 
 const CRJ_DAYBOOK_TYPES = ["LOCAL CRJ", "OVERSEAS CRJ"] as const;
 
+/** Match UI + legacy names (e.g. LOCAL CR JOURNAL, OVERSEAS CRJ - BOM). */
+function isVendorInvoiceCrjDaybookLabel(label: string): boolean {
+  const upper = String(label ?? "").trim().toUpperCase();
+  if (!upper) return false;
+  if (
+    CRJ_DAYBOOK_TYPES.includes(upper as (typeof CRJ_DAYBOOK_TYPES)[number])
+  ) {
+    return true;
+  }
+  const compact = upper.replace(/[^A-Z0-9]/g, "");
+  return compact.includes("LOCALCRJ") || compact.includes("OVERSEASCRJ");
+}
+
 const fetchCrjDaybooks = async (): Promise<{ id?: number; name?: string }[]> => {
   try {
     const response = await postAPICall(
@@ -77,6 +102,14 @@ type VendorInvoiceAutomationModalProps = {
   opened: boolean;
   onClose: () => void;
   shipmentNo?: string;
+  /**
+   * indirect_expense | accounts = Indirect Expense (Accounts Master).
+   * job_expense = Job Expense from Accounts toggle.
+   * job_master | job_house = job Create-SI (no expense-type toggle).
+   */
+  creationContext?: VendorInvoiceCreationContext;
+  /** Job Create-SI candidates; filtered by vendor when context is job_*. */
+  candidateCharges?: VendorInvoiceCandidateCharge[];
   /** Existing extracted record. Skips upload and opens the same review preview. */
   reviewRecord?: VendorInvoiceRecord | null;
   onStarted?: () => void;
@@ -177,6 +210,13 @@ function AmountTile({ label, value }: { label: string; value?: string | number |
   );
 }
 
+/** Same CRN options as Supplier Invoice charge rows. */
+const CRN_OPTIONS = [
+  { value: "Cost", label: "Cost" },
+  { value: "Revenue", label: "Revenue" },
+  { value: "Neutral", label: "Neutral" },
+];
+
 const DR_CR_OPTIONS = [
   { value: "DR", label: "DR" },
   { value: "CR", label: "CR" },
@@ -227,6 +267,8 @@ function ExtractedPayloadBreakdown({
   clearHeaderError,
   clearChargeError,
   actionError = "",
+  creationContext = "job_expense",
+  candidateCharges,
 }: {
   record: VendorInvoiceRecord;
   extracted: VendorInvoiceExtractedData;
@@ -240,26 +282,55 @@ function ExtractedPayloadBreakdown({
   clearHeaderError: (key: string) => void;
   clearChargeError: (index: number, key: string) => void;
   actionError?: string;
+  creationContext?: VendorInvoiceCreationContext;
+  candidateCharges?: VendorInvoiceCandidateCharge[];
 }) {
   const isAdmin = useIsAdminUser();
   const [tab, setTab] = useState<string | null>("form");
   const hasPayload = Object.keys(extracted).length > 0;
+  const indirect = isIndirectExpenseContext(creationContext);
   const statusUpper = String(override.status || extracted.status || "").toUpperCase();
-  const previewErrorMessages = useMemo(
+  const computedApprovedAmount = useMemo(
     () =>
-      collectAutomationPreviewErrors([
-        actionError,
-        record.failer_message,
-        extracted.enrichment_error,
-        ...fieldErrorsToPreviewMessages(fieldErrors),
-      ]),
+      approvedAmountFromVendorCharges(override.charges_data, override.Dr_Cr) ||
+      String(extracted.approved_amount ?? "").trim(),
+    [override.charges_data, override.Dr_Cr, extracted.approved_amount],
+  );
+  const computedDifferenceAmount = useMemo(
+    () =>
+      differenceAmountFromApproved(
+        override.Inv_crn_amount || extracted.Inv_crn_amount,
+        computedApprovedAmount,
+      ) || String(extracted.difference_amount ?? "").trim(),
     [
-      actionError,
-      record.failer_message,
-      extracted.enrichment_error,
-      fieldErrors,
+      override.Inv_crn_amount,
+      extracted.Inv_crn_amount,
+      computedApprovedAmount,
+      extracted.difference_amount,
     ],
   );
+  const previewErrorMessages = useMemo(() => {
+    const enrichment = indirect
+      ? filterIndirectExpenseEnrichmentError(extracted.enrichment_error)
+      : extracted.enrichment_error;
+    const fieldMessages = fieldErrorsToPreviewMessages(fieldErrors).filter(
+      (line) =>
+        !indirect ||
+        !/shipment/i.test(line),
+    );
+    return collectAutomationPreviewErrors([
+      actionError,
+      record.failer_message,
+      enrichment,
+      ...fieldMessages,
+    ]);
+  }, [
+    actionError,
+    record.failer_message,
+    extracted.enrichment_error,
+    fieldErrors,
+    indirect,
+  ]);
 
   const tabs = useMemo(() => {
     const items = [{ value: "form", label: "Form View" }];
@@ -288,11 +359,11 @@ function ExtractedPayloadBreakdown({
   };
 
   const [daybookLookupRequested, setDaybookLookupRequested] = useState(false);
-  const needsDaybookLabel = Boolean(override.day_book_id) && !String(override.day_book_name ?? "").trim();
   const { data: daybookData = [], isLoading: isDaybookLoading } = useQuery({
     queryKey: ["daybook", "CRJ", "vendor-invoice-automation"],
     queryFn: fetchCrjDaybooks,
-    enabled: !readOnly && tab === "form" && (daybookLookupRequested || needsDaybookLabel),
+    // Always load on review form so enriched day_book_id can resolve to a label.
+    enabled: !readOnly && tab === "form",
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -305,21 +376,33 @@ function ExtractedPayloadBreakdown({
         label: String(item.name ?? "").trim(),
       }))
       .filter(
-        (option) =>
-          option.value &&
-          CRJ_DAYBOOK_TYPES.includes(
-            option.label.toUpperCase() as (typeof CRJ_DAYBOOK_TYPES)[number],
-          ),
+        (option) => option.value && isVendorInvoiceCrjDaybookLabel(option.label),
       );
     const currentId = String(override.day_book_id ?? "").trim();
     const currentName = String(override.day_book_name ?? "").trim();
-    if (currentId && currentName && !options.some((option) => option.value === currentId)) {
-      options.unshift({ value: currentId, label: currentName });
+    if (currentId && !options.some((option) => option.value === currentId)) {
+      const fromList = (Array.isArray(daybookData) ? daybookData : []).find(
+        (item) => String(item.id ?? "").trim() === currentId,
+      );
+      const label =
+        currentName ||
+        String(fromList?.name ?? "").trim() ||
+        currentId;
+      options.unshift({ value: currentId, label });
     }
     return options;
   }, [daybookData, override.day_book_id, override.day_book_name]);
 
   const isDaybookSelected = Boolean(String(override.day_book_id ?? "").trim());
+  // Fill missing label from master list so OVERSEAS/LOCAL party API + payload stay in sync.
+  useEffect(() => {
+    const id = String(override.day_book_id ?? "").trim();
+    if (!id || String(override.day_book_name ?? "").trim()) return;
+    const match = daybookOptions.find((option) => option.value === id);
+    if (!match?.label) return;
+    onOverrideChange({ ...override, day_book_name: match.label });
+  }, [daybookOptions, override, onOverrideChange]);
+
   const isOverseasDaybook = isOverseasCrjDaybook(override.day_book_name);
   const vendorApiEndpoint = isOverseasDaybook ? URL.agent : URL.supplierByType;
 
@@ -433,10 +516,14 @@ function ExtractedPayloadBreakdown({
                 <AutomationPreviewErrorBanner messages={previewErrorMessages} />
                 <PreviewSection
                   title="Invoice to create"
-                  hint="These fields are sent when you start invoice creation. Names are shown; the matching id is stored."
+                  hint={
+                    indirect
+                      ? "Indirect Expense: narration + amounts; account/SL optional. GST/TDS on SI edit after create."
+                      : "Job Expense: shipment + charge lines (same as Supplier Invoice create). GST/TDS on SI edit after create."
+                  }
                 >
                   <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="sm">
-                    {shipmentEditable && (
+                    {shipmentEditable && !indirect && (
                       <TextInput
                         label="Shipment No."
                         placeholder="Shipment no."
@@ -573,11 +660,37 @@ function ExtractedPayloadBreakdown({
                         const partyGst = getPartyGstFromPrimaryAddress(
                           extractPartyAddressesFromRecord(original),
                         );
-                        patchOverride({
+                        const agentName = selected?.label ?? "";
+                        const agentCode = String(
+                          (original as { customer_code?: unknown } | null | undefined)
+                            ?.customer_code ?? "",
+                        ).trim();
+                        const next: Partial<VendorInvoiceOverrideDraft> = {
                           agent_id: value,
-                          agent_name: selected?.label ?? "",
+                          agent_name: agentName,
                           customer_gst_no: partyGst,
-                        });
+                        };
+                        // Job flows: same vendor→charge filter as Create Supplier Invoice.
+                        if (
+                          isJobVendorInvoiceContext(creationContext) &&
+                          Array.isArray(candidateCharges) &&
+                          candidateCharges.length > 0
+                        ) {
+                          const filtered = filterVendorInvoiceCandidateCharges(
+                            candidateCharges,
+                            agentCode,
+                            agentName,
+                          );
+                          const mapped = mapCandidateChargesToOverrideCharges(
+                            filtered,
+                            shipmentNo,
+                            override.Dr_Cr,
+                          );
+                          if (mapped.length > 0) {
+                            next.charges_data = mapped;
+                          }
+                        }
+                        patchOverride(next);
                       }}
                       disabled={readOnly || !isDaybookSelected}
                     />
@@ -730,16 +843,6 @@ function ExtractedPayloadBreakdown({
                       styles={fieldStyles}
                       disabled={readOnly}
                     />
-                    <TextInput
-                      label="Location GST No."
-                      placeholder="Location / our GSTIN"
-                      value={override.location_gst_no}
-                      onChange={(e) =>
-                        patchOverride({ location_gst_no: e.currentTarget.value })
-                      }
-                      styles={fieldStyles}
-                      disabled={readOnly}
-                    />
                   </SimpleGrid>
                 </PreviewSection>
 
@@ -762,15 +865,29 @@ function ExtractedPayloadBreakdown({
                     <AmountTile label="CGST" value={extracted.cgst_amount} />
                     <AmountTile label="SGST" value={extracted.sgst_amount} />
                     <AmountTile label="IGST" value={extracted.igst_amount} />
-                    <AmountTile label="Inv / CRN Amount" value={extracted.Inv_crn_amount} />
-                    <AmountTile label="Approved Amount" value={extracted.approved_amount} />
-                    <AmountTile label="Difference Amount" value={extracted.difference_amount} />
+                    <AmountTile
+                      label="Inv / CRN Amount"
+                      value={override.Inv_crn_amount || extracted.Inv_crn_amount}
+                    />
+                    <AmountTile label="Approved Amount" value={computedApprovedAmount} />
+                    <AmountTile
+                      label="Difference Amount"
+                      value={computedDifferenceAmount}
+                    />
                   </SimpleGrid>
                 </PreviewSection>
 
                 <PreviewSection
-                  title={`Charge lines (${override.charges_data.length})`}
-                  hint="Each line is editable. Charge and currency show the name; the id is sent in the payload."
+                  title={
+                    indirect
+                      ? `Amount lines (${override.charges_data.length})`
+                      : `Charges (${override.charges_data.length})`
+                  }
+                  hint={
+                    indirect
+                      ? "Indirect Expense: narration + amounts; account/SL optional (manual). GST/TDS on SI edit after create."
+                      : "Job Expense: same charge layout as Supplier Invoice. GST/TDS on SI edit after create."
+                  }
                 >
                   <Box
                     style={{
@@ -786,55 +903,172 @@ function ExtractedPayloadBreakdown({
                       withTableBorder
                       withColumnBorders
                       fz="xs"
-                      style={{ minWidth: 1280 }}
+                      style={{ minWidth: indirect ? 1100 : 1480 }}
                     >
                       <Table.Thead>
                         <Table.Tr>
-                          <Table.Th>#</Table.Th>
-                          <Table.Th>Charge</Table.Th>
+                          {!indirect && <Table.Th>Shipment No</Table.Th>}
+                          {!indirect && <Table.Th>Charge</Table.Th>}
+                          {!indirect && <Table.Th>CRN</Table.Th>}
+                          <Table.Th>Account</Table.Th>
+                          <Table.Th>Subledger</Table.Th>
                           <Table.Th>Narration</Table.Th>
-                          <Table.Th>Shipment No.</Table.Th>
-                          <Table.Th>Tax Code</Table.Th>
                           <Table.Th>Currency</Table.Th>
-                          <Table.Th>Dr/Cr</Table.Th>
-                          <Table.Th>Amount</Table.Th>
-                          <Table.Th>Local Amt</Table.Th>
                           <Table.Th>ROE</Table.Th>
-                          <Table.Th>CGST</Table.Th>
-                          <Table.Th>SGST</Table.Th>
-                          <Table.Th>IGST</Table.Th>
+                          <Table.Th>Amount</Table.Th>
+                          <Table.Th>Local Amount</Table.Th>
+                          {!indirect && <Table.Th>SAC Code</Table.Th>}
+                          <Table.Th>Dr/Cr</Table.Th>
                         </Table.Tr>
                       </Table.Thead>
                       <Table.Tbody>
                         {override.charges_data.map((row, i) => {
-                          const extractedLine = extracted.charges_data?.[i];
                           const chargeErr = fieldErrors.charges[i] || {};
+                          // Job Expense: same lock as SI — charge or shipment maps account.
+                          const accountLocked =
+                            !indirect &&
+                            (Boolean(String(row.charge_id ?? "").trim()) ||
+                              Boolean(String(row.shipment_no ?? "").trim()));
+                          const accountDisplay = formatVendorInvoiceAccountDisplay(
+                            row.account_name,
+                            row.account_code,
+                          );
                           return (
                             <Table.Tr key={i}>
-                              <Table.Td>{i + 1}</Table.Td>
-                              <Table.Td style={{ minWidth: 180 }}>
+                              {!indirect && (
+                                <Table.Td style={{ minWidth: 140 }}>
+                                  <TextInput
+                                    placeholder={shipmentNo || "Shipment no."}
+                                    value={row.shipment_no}
+                                    error={chargeErr.shipment_no}
+                                    onChange={(e) => {
+                                      clearChargeError(i, "shipment_no");
+                                      patchCharge(i, {
+                                        shipment_no: e.currentTarget.value,
+                                      });
+                                    }}
+                                    styles={fieldStyles}
+                                    disabled={readOnly}
+                                  />
+                                </Table.Td>
+                              )}
+                              {!indirect && (
+                                <Table.Td style={{ minWidth: 180 }}>
+                                  <SearchableSelect
+                                    placeholder="Search charge"
+                                    apiEndpoint={URL.chargeMaster}
+                                    value={row.charge_id || null}
+                                    displayValue={row.charge_name || undefined}
+                                    dropdownZIndex={400}
+                                    minSearchLength={1}
+                                    searchFields={["charge_code", "charge_name", "id"]}
+                                    styles={fieldStyles}
+                                    error={chargeErr.charge_id}
+                                    displayFormat={(item) => ({
+                                      value: String(item.id ?? ""),
+                                      label: String(item.charge_name ?? ""),
+                                    })}
+                                    onChange={(value, selected) => {
+                                      clearChargeError(i, "charge_id");
+                                      patchCharge(i, {
+                                        charge_id: value ?? "",
+                                        charge_name: selected?.label ?? "",
+                                      });
+                                    }}
+                                    disabled={readOnly}
+                                  />
+                                </Table.Td>
+                              )}
+                              {!indirect && (
+                                <Table.Td style={{ minWidth: 110 }}>
+                                  <Dropdown
+                                    placeholder="CRN"
+                                    data={CRN_OPTIONS}
+                                    value={row.CRN || null}
+                                    onChange={(value) => {
+                                      patchCharge(i, { CRN: value ?? "Cost" });
+                                    }}
+                                    disabled={readOnly}
+                                    dropdownZIndex={400}
+                                  />
+                                </Table.Td>
+                              )}
+                              <Table.Td style={{ minWidth: 200 }}>
                                 <SearchableSelect
-                                  placeholder="Search charge"
-                                  apiEndpoint={URL.chargeMaster}
-                                  value={row.charge_id || null}
-                                  displayValue={row.charge_name || undefined}
+                                  placeholder="Search by account name"
+                                  apiEndpoint={URL.chartOfAccounts}
+                                  value={row.account_id || null}
+                                  displayValue={
+                                    row.account_name
+                                      ? `${row.account_name}${
+                                          row.account_code
+                                            ? ` - ${row.account_code}`
+                                            : ""
+                                        }`
+                                      : row.account_code || accountDisplay || undefined
+                                  }
                                   dropdownZIndex={400}
                                   minSearchLength={1}
-                                  searchFields={["charge_code", "charge_name", "id"]}
+                                  searchFields={[
+                                    "gl_name",
+                                    "gl_account_code",
+                                    "account_name",
+                                    "id",
+                                  ]}
+                                  returnOriginalData
                                   styles={fieldStyles}
-                                  error={chargeErr.charge_id}
-                                  displayFormat={(item) => ({
-                                    value: String(item.id ?? ""),
-                                    label: String(item.charge_name ?? ""),
-                                  })}
-                                  onChange={(value, selected) => {
-                                    clearChargeError(i, "charge_id");
+                                  error={chargeErr.account_code}
+                                  displayFormat={(item: Record<string, unknown>) => {
+                                    const id = String(item.id ?? "").trim();
+                                    const glName = String(item.gl_name ?? "").trim();
+                                    const gl = String(item.gl_account_code ?? "").trim();
+                                    const name = String(item.account_name ?? "").trim();
+                                    return {
+                                      value: id,
+                                      // Same label pattern as SI account-based charge rows.
+                                      label: [name, gl, glName].filter(Boolean).join(" - "),
+                                    };
+                                  }}
+                                  onChange={(value, _selected, originalData) => {
+                                    if (!value || !originalData) {
+                                      clearChargeError(i, "account_code");
+                                      patchCharge(i, {
+                                        account_id: "",
+                                        account_code: "",
+                                        account_name: "",
+                                        subledger_code: "",
+                                      });
+                                      return;
+                                    }
+                                    const od = originalData as Record<string, unknown>;
+                                    const gl =
+                                      od.gl_account_code != null
+                                        ? String(od.gl_account_code)
+                                        : "";
+                                    const name = String(od.account_name ?? "").trim();
+                                    const glName = String(od.gl_name ?? "").trim();
+                                    clearChargeError(i, "account_code");
                                     patchCharge(i, {
-                                      charge_id: value ?? "",
-                                      charge_name: selected?.label ?? "",
+                                      account_id: value,
+                                      account_code: gl,
+                                      subledger_code:
+                                        od.sl_code != null ? String(od.sl_code) : "",
+                                      // Same storage as SI manual account-based rows.
+                                      account_name: [gl, name, glName]
+                                        .filter(Boolean)
+                                        .join(" - "),
                                     });
                                   }}
-                                  disabled={readOnly}
+                                  disabled={readOnly || accountLocked}
+                                />
+                              </Table.Td>
+                              <Table.Td style={{ minWidth: 110 }}>
+                                <TextInput
+                                  placeholder="Subledger"
+                                  value={row.subledger_code}
+                                  readOnly
+                                  styles={fieldStyles}
+                                  disabled={readOnly || accountLocked}
                                 />
                               </Table.Td>
                               <Table.Td style={{ minWidth: 160 }}>
@@ -850,32 +1084,6 @@ function ExtractedPayloadBreakdown({
                                   disabled={readOnly}
                                 />
                               </Table.Td>
-                              <Table.Td style={{ minWidth: 140 }}>
-                                <TextInput
-                                  placeholder={shipmentNo || "Shipment no."}
-                                  value={row.shipment_no}
-                                  error={chargeErr.shipment_no}
-                                  onChange={(e) => {
-                                    clearChargeError(i, "shipment_no");
-                                    patchCharge(i, { shipment_no: e.currentTarget.value });
-                                  }}
-                                  styles={fieldStyles}
-                                  disabled={readOnly}
-                                />
-                              </Table.Td>
-                              <Table.Td style={{ minWidth: 110 }}>
-                                <TextInput
-                                  placeholder="Tax code"
-                                  value={row.tax_code}
-                                  error={chargeErr.tax_code}
-                                  onChange={(e) => {
-                                    clearChargeError(i, "tax_code");
-                                    patchCharge(i, { tax_code: e.currentTarget.value });
-                                  }}
-                                  styles={fieldStyles}
-                                  disabled={readOnly}
-                                />
-                              </Table.Td>
                               <Table.Td style={{ minWidth: 120 }}>
                                 <SearchableSelect
                                   placeholder="Search currency"
@@ -884,7 +1092,13 @@ function ExtractedPayloadBreakdown({
                                   displayValue={row.currency_code || undefined}
                                   dropdownZIndex={400}
                                   minSearchLength={1}
-                                  searchFields={["currency_code", "currency_name", "code", "name", "id"]}
+                                  searchFields={[
+                                    "currency_code",
+                                    "currency_name",
+                                    "code",
+                                    "name",
+                                    "id",
+                                  ]}
                                   returnOriginalData
                                   styles={fieldStyles}
                                   error={chargeErr.currency_id}
@@ -908,19 +1122,16 @@ function ExtractedPayloadBreakdown({
                                 />
                               </Table.Td>
                               <Table.Td style={{ minWidth: 90 }}>
-                                <Dropdown
-                                  placeholder="Dr/Cr"
-                                  data={DR_CR_OPTIONS}
-                                  value={row.Dr_Cr || null}
-                                  error={chargeErr.Dr_Cr}
-                                  onChange={(value) => {
-                                    clearChargeError(i, "Dr_Cr");
-                                    patchCharge(i, {
-                                      Dr_Cr: normalizeVendorInvoiceDrCr(value),
-                                    });
+                                <TextInput
+                                  placeholder="1.00"
+                                  value={row.roe}
+                                  error={chargeErr.roe}
+                                  onChange={(e) => {
+                                    clearChargeError(i, "roe");
+                                    patchCharge(i, { roe: e.currentTarget.value });
                                   }}
+                                  styles={fieldStyles}
                                   disabled={readOnly}
-                                  dropdownZIndex={400}
                                 />
                               </Table.Td>
                               <Table.Td style={{ minWidth: 110 }}>
@@ -943,39 +1154,46 @@ function ExtractedPayloadBreakdown({
                                   error={chargeErr.amount_in_local}
                                   onChange={(e) => {
                                     clearChargeError(i, "amount_in_local");
-                                    patchCharge(i, { amount_in_local: e.currentTarget.value });
+                                    patchCharge(i, {
+                                      amount_in_local: e.currentTarget.value,
+                                    });
                                   }}
                                   styles={fieldStyles}
                                   disabled={readOnly}
                                 />
                               </Table.Td>
+                              {!indirect && (
+                                <Table.Td style={{ minWidth: 110 }}>
+                                  <TextInput
+                                    placeholder="SAC Code"
+                                    value={row.tax_code}
+                                    error={chargeErr.tax_code}
+                                    onChange={(e) => {
+                                      clearChargeError(i, "tax_code");
+                                      patchCharge(i, {
+                                        tax_code: e.currentTarget.value,
+                                      });
+                                    }}
+                                    styles={fieldStyles}
+                                    disabled={readOnly}
+                                  />
+                                </Table.Td>
+                              )}
                               <Table.Td style={{ minWidth: 90 }}>
-                                <TextInput
-                                  placeholder="1.00"
-                                  value={row.roe}
-                                  error={chargeErr.roe}
-                                  onChange={(e) => {
-                                    clearChargeError(i, "roe");
-                                    patchCharge(i, { roe: e.currentTarget.value });
+                                <Dropdown
+                                  placeholder="Dr/Cr"
+                                  data={DR_CR_OPTIONS}
+                                  value={row.Dr_Cr || null}
+                                  error={chargeErr.Dr_Cr}
+                                  onChange={(value) => {
+                                    clearChargeError(i, "Dr_Cr");
+                                    patchCharge(i, {
+                                      Dr_Cr: normalizeVendorInvoiceDrCr(value),
+                                    });
                                   }}
-                                  styles={fieldStyles}
                                   disabled={readOnly}
+                                  dropdownZIndex={400}
                                 />
-                              </Table.Td>
-                              <Table.Td>
-                                {extractedLine?.cgst != null
-                                  ? `₹${extractedLine.cgst} (${extractedLine.cgst_rate}%)`
-                                  : "—"}
-                              </Table.Td>
-                              <Table.Td>
-                                {extractedLine?.sgst != null
-                                  ? `₹${extractedLine.sgst} (${extractedLine.sgst_rate}%)`
-                                  : "—"}
-                              </Table.Td>
-                              <Table.Td>
-                                {extractedLine?.igst != null
-                                  ? `₹${extractedLine.igst} (${extractedLine.igst_rate}%)`
-                                  : "—"}
                               </Table.Td>
                             </Table.Tr>
                           );
@@ -1040,13 +1258,50 @@ function shipmentFromExtracted(
   return String(fallback || fromCharge || "").trim();
 }
 
+function resolveInitialCreationContext(
+  creationContext: VendorInvoiceCreationContext | undefined,
+  _shipmentNo: string,
+): VendorInvoiceCreationContext {
+  // Job pages keep job_* so candidate charges stay wired.
+  if (creationContext === "job_master" || creationContext === "job_house") {
+    return creationContext;
+  }
+  // Upload Expense Type default is always Job Expense.
+  if (isIndirectExpenseContext(creationContext)) return "indirect_expense";
+  return "job_expense";
+}
+
+function expenseTypeDropdownValue(
+  context: VendorInvoiceCreationContext,
+): "job_expense" | "indirect_expense" {
+  return isIndirectExpenseContext(context) ? "indirect_expense" : "job_expense";
+}
+
+function expenseTypeFromDropdown(
+  value: string | null,
+  entryContext: VendorInvoiceCreationContext | undefined,
+): VendorInvoiceCreationContext | null {
+  if (value === "indirect_expense") return "indirect_expense";
+  if (value !== "job_expense") return null;
+  if (entryContext === "job_master" || entryContext === "job_house") {
+    return entryContext;
+  }
+  return "job_expense";
+}
+
 export function VendorInvoiceAutomationModal({
   opened,
   onClose,
   shipmentNo = "",
+  creationContext,
+  candidateCharges,
   reviewRecord = null,
   onStarted,
 }: VendorInvoiceAutomationModalProps) {
+  const [activeCreationContext, setActiveCreationContext] =
+    useState<VendorInvoiceCreationContext>(() =>
+      resolveInitialCreationContext(creationContext, shipmentNo),
+    );
   const navigate = useNavigate();
   const location = useLocation();
   const fileInputId = useId();
@@ -1111,10 +1366,13 @@ export function VendorInvoiceAutomationModal({
     setUploading(false);
     setStartingJob(false);
     setActiveShipmentNo(shipmentNo);
+    setActiveCreationContext(
+      resolveInitialCreationContext(creationContext, shipmentNo),
+    );
     setFieldErrors({ header: {}, charges: [] });
     setActionError("");
     // Keep isRedirecting so the full-screen loader stays visible after modal close
-  }, [shipmentNo]);
+  }, [shipmentNo, creationContext]);
 
   useEffect(() => {
     if (!opened && !isRedirecting) {
@@ -1131,12 +1389,18 @@ export function VendorInvoiceAutomationModal({
   useEffect(() => {
     if (!opened || reviewRecord) return;
     setActiveShipmentNo(shipmentNo);
-  }, [opened, shipmentNo, reviewRecord]);
+    setActiveCreationContext(
+      resolveInitialCreationContext(creationContext, shipmentNo),
+    );
+  }, [opened, shipmentNo, reviewRecord, creationContext]);
 
   useEffect(() => {
     if (!opened || !reviewRecord?.id) return;
     const shipment = shipmentFromExtracted(reviewRecord, shipmentNo);
     setActiveShipmentNo(shipment);
+    setActiveCreationContext(
+      resolveInitialCreationContext(creationContext, shipment),
+    );
     setRecord(reviewRecord);
     setOverride(
       buildVendorInvoiceOverrideDraft(reviewRecord.extracted_data, shipment),
@@ -1144,7 +1408,7 @@ export function VendorInvoiceAutomationModal({
     setActionError("");
     setFieldErrors({ header: {}, charges: [] });
     setStep("review");
-  }, [opened, reviewRecord, shipmentNo]);
+  }, [opened, reviewRecord, shipmentNo, creationContext]);
 
   const handleClose = () => {
     if (uploading || startingJob || isRedirecting) return;
@@ -1172,7 +1436,11 @@ export function VendorInvoiceAutomationModal({
     setFieldErrors({ header: {}, charges: [] });
     setStep("extracting");
     try {
-      const { recordId } = await uploadVendorInvoicePdf(files, resolvedShipment);
+      const { recordId } = await uploadVendorInvoicePdf(
+        files,
+        resolvedShipment,
+        activeCreationContext,
+      );
       const extractedRecord = await pollVendorInvoiceRecord(
         recordId,
         isVendorInvoiceExtractionSettled,
@@ -1233,7 +1501,11 @@ export function VendorInvoiceAutomationModal({
   const handleStartJob = async () => {
     if (invoiceAlreadyCreated) return;
     if (!record?.id || !override) return;
-    const errors = getVendorInvoiceOverrideFieldErrors(activeShipmentNo, override);
+    const errors = getVendorInvoiceOverrideFieldErrors(
+      activeShipmentNo,
+      override,
+      activeCreationContext,
+    );
     if (hasVendorInvoiceOverrideFieldErrors(errors)) {
       setFieldErrors(errors);
       // Field errors render in the preview banner; clear stale action errors.
@@ -1252,6 +1524,7 @@ export function VendorInvoiceAutomationModal({
         record.id,
         activeShipmentNo.trim(),
         override,
+        activeCreationContext,
       );
     } catch (error) {
       const message =
@@ -1378,6 +1651,39 @@ export function VendorInvoiceAutomationModal({
       >
         {step === "upload" && !reviewRecord && (
           <>
+            {/* Job pages (job_master / job_house): always Job Expense — no toggle. */}
+            {canSelectVendorInvoiceExpenseType(creationContext) && (
+              <Group gap="sm" align="center" wrap="nowrap" style={{ flexShrink: 0 }}>
+                <Text
+                  component="label"
+                  size="sm"
+                  fw={500}
+                  style={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                >
+                  Expense Type{" "}
+                  <Text span c="red" inherit>
+                    *
+                  </Text>
+                </Text>
+                <Dropdown
+                  placeholder="Select expense type"
+                  data={[...VENDOR_INVOICE_EXPENSE_TYPE_OPTIONS]}
+                  value={expenseTypeDropdownValue(activeCreationContext)}
+                  onChange={(value) => {
+                    const next = expenseTypeFromDropdown(value, creationContext);
+                    if (next) setActiveCreationContext(next);
+                  }}
+                  disabled={uploading}
+                  dropdownZIndex={400}
+                  w={250}
+                  styles={{
+                    root: { width: 250 },
+                    wrapper: { width: 250 },
+                    input: { width: 250 },
+                  }}
+                />
+              </Group>
+            )}
             <Box
               onClick={() =>
                 (document.getElementById(fileInputId) as HTMLInputElement)?.click()
@@ -1469,7 +1775,10 @@ export function VendorInvoiceAutomationModal({
               record={record}
               extracted={extracted}
               shipmentNo={activeShipmentNo}
-              shipmentEditable={reviewRecord != null}
+              shipmentEditable={
+                reviewRecord != null ||
+                canSelectVendorInvoiceExpenseType(activeCreationContext)
+              }
               onShipmentNoChange={setActiveShipmentNo}
               override={override}
               onOverrideChange={setOverride}
@@ -1478,6 +1787,8 @@ export function VendorInvoiceAutomationModal({
               clearHeaderError={clearHeaderError}
               clearChargeError={clearChargeError}
               actionError={actionError}
+              creationContext={activeCreationContext}
+              candidateCharges={candidateCharges}
             />
             
             <Group justify="flex-end" gap="sm" style={{ flexShrink: 0 }}>

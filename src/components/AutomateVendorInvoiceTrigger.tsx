@@ -1,5 +1,6 @@
 import { Box, Button, Menu } from "@mantine/core";
 import { IconTextScanAi } from "@tabler/icons-react";
+import type { VendorInvoiceCreationContext } from "../utils/vendorInvoiceAutomation";
 
 const menuItemStyles = {
   item: {
@@ -33,19 +34,25 @@ const buttonStyles = {
 type AutomateVendorInvoiceTriggerProps = {
   variant: "menu" | "button";
   shipmentNo: string;
-  onOpen: (shipmentNo: string) => void;
+  /** Defaults to job_master (master-job Automate entry). */
+  creationContext?: VendorInvoiceCreationContext;
+  onOpen: (
+    shipmentNo: string,
+    creationContext?: VendorInvoiceCreationContext,
+  ) => void;
   buttonVariant?: "outline" | "light";
 };
 
 export function AutomateVendorInvoiceTrigger({
   variant,
   shipmentNo,
+  creationContext = "job_master",
   onOpen,
   buttonVariant = "outline",
 }: AutomateVendorInvoiceTriggerProps) {
   const handleOpen = () => {
     if (!shipmentNo.trim()) return;
-    onOpen(shipmentNo.trim());
+    onOpen(shipmentNo.trim(), creationContext);
   };
 
   if (variant === "button") {

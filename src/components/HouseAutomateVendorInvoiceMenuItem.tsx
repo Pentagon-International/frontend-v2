@@ -1,11 +1,17 @@
 import { Box, Menu } from "@mantine/core";
 import { IconTextScanAi } from "@tabler/icons-react";
-import { getHouseShipmentNo } from "../utils/vendorInvoiceAutomation";
+import {
+  getHouseShipmentNo,
+  type VendorInvoiceCreationContext,
+} from "../utils/vendorInvoiceAutomation";
 
 type HouseAutomateVendorInvoiceMenuItemProps = {
   getCurrentHousingDetail: () => Record<string, unknown>;
   jobId?: number | string | null;
-  onOpen: (shipmentNo: string) => void;
+  onOpen: (
+    shipmentNo: string,
+    creationContext?: VendorInvoiceCreationContext,
+  ) => void;
 };
 
 const menuItemStyles = {
@@ -56,7 +62,7 @@ export function HouseAutomateVendorInvoiceMenuItem({
       onClick={() => {
         const shipmentNo = getHouseShipmentNo(getCurrentHousingDetail());
         if (!shipmentNo) return;
-        onOpen(shipmentNo);
+        onOpen(shipmentNo, "job_house");
       }}
     >
       Automate Vendor Invoice
