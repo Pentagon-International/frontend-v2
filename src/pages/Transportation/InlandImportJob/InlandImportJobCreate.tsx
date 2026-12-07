@@ -642,6 +642,7 @@ function InlandImportJobCreate() {
     (jobData as { status?: string | null } | undefined)?.status,
   );
   const isReadOnly = isViewOnly || isClosedJob;
+  const isServiceLocked = mode !== "create" || Boolean(jobData?.id);
   const canEditJobDateField = !isReadOnly && canEditJobDate(user);
   const showDubaiBoeNumber = isDubaiBranchUser(user);
   // Closed jobs keep forms locked via isReadOnly but can still attach docs.
@@ -3660,7 +3661,9 @@ function InlandImportJobCreate() {
                   searchable
                   data={inlandServiceOptions}
                   value={mawbDetailsForm.values.service_code || null}
+                  disabled={isReadOnly || isServiceLocked}
                   onChange={(value) => {
+                    if (isServiceLocked) return;
                     const code = value ?? "";
                     const selected = inlandImportServices.find(
                       (item) => item.service_code === code,

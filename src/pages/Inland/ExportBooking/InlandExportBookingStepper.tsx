@@ -672,6 +672,9 @@ const InlandExportBookingStepper: React.FC<ExportShipmentStepperProps> = ({
   const prevRoutedRef = useRef<string | null>(null);
   const customerServiceNameInitializedRef = useRef(false);
   const [internalActive, setInternalActive] = useState(0);
+  const isServiceReadOnly =
+    isEditMode &&
+    String(jobData?.status ?? "").toUpperCase() === "GENERATED";
 
   // Use external active/setActive if provided, otherwise use internal state
   const active = externalActive !== undefined ? externalActive : internalActive;
@@ -3867,6 +3870,7 @@ const InlandExportBookingStepper: React.FC<ExportShipmentStepperProps> = ({
                       );
                     }}
                     error={form.errors.service_code as string}
+                    readOnly={isServiceReadOnly}
                   />
                 </Grid.Col>
                 <Grid.Col span={4}>

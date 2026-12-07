@@ -821,6 +821,9 @@ const OceanImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
   const [internalActive, setInternalActive] = useState(0);
   const active = externalActive !== undefined ? externalActive : internalActive;
   const setActive = externalSetActive || setInternalActive;
+  const isServiceReadOnly =
+    isEditMode &&
+    String(jobData?.status ?? "").toUpperCase() === "GENERATED";
 
   const navigate = useNavigate();
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -4151,6 +4154,7 @@ const OceanImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
                       form.setFieldValue("cargo_details", [DEFAULT_CARGO_ROW]);
                     }}
                     error={form.errors.service}
+                    readOnly={isServiceReadOnly}
                   />
                 </Grid.Col>
                 <Grid.Col span={4}>

@@ -871,6 +871,7 @@ function ExportJobCreate() {
     (jobData as { status?: string | null } | undefined)?.status,
   );
   const isReadOnly = isViewOnly || isClosedJob;
+  const isServiceLocked = mode !== "create" || Boolean(jobData?.id);
   const canEditJobDateField = !isReadOnly && canEditJobDate(user);
   const showDubaiBoeNumber = isDubaiBranchUser(user) && !isChaMode;
 
@@ -4608,7 +4609,11 @@ function ExportJobCreate() {
                   searchable
                   data={serviceDropdownData}
                   value={serviceDropdownValue}
-                  onChange={handleServiceChange}
+                  disabled={isReadOnly || isServiceLocked}
+                  onChange={(value) => {
+                    if (isServiceLocked) return;
+                    handleServiceChange(value);
+                  }}
                   error={mblDetailsForm.errors.service as string}
                 />
               </Grid.Col>
