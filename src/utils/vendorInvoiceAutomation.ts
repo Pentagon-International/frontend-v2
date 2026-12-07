@@ -27,6 +27,8 @@ export type VendorInvoiceFileStatus =
 
 export interface VendorInvoiceChargeRow {
   account_code?: string;
+  account_name?: string;
+  account_id?: string | number;
   hsn_sac_code?: string;
   subledger_code?: string;
   CRN?: string;
@@ -81,6 +83,9 @@ export interface VendorInvoiceExtractedData {
   currency_code?: string;
   currency_name?: string;
   charges_data?: VendorInvoiceChargeRow[];
+  /** Upload-selected path; ignored on supplier-invoice POST. */
+  creation_context?: VendorInvoiceCreationContext | string;
+  supplier_invoice_payload?: { creation_context?: VendorInvoiceCreationContext | string };
   /** Master-match / enrich warnings from the backend (user-facing). */
   enrichment_error?: string;
 }
@@ -90,6 +95,13 @@ export interface VendorInvoiceOverrideCharge {
   shipment_no: string;
   charge_id: string;
   charge_name: string;
+  /** Chart of Accounts — same as Supplier Invoice charge row. */
+  account_id: string;
+  account_code: string;
+  account_name: string;
+  subledger_code: string;
+  /** Cost / Revenue / Neutral — SI default Cost. */
+  CRN: string;
   currency_id: string;
   currency_code: string;
   roe: string;
@@ -99,6 +111,155 @@ export interface VendorInvoiceOverrideCharge {
   narration: string;
   tax_code: string;
 }
+
+/**
+ * How automation was opened / which expense path to run.
+ * - indirect_expense | accounts: Indirect Expense (account amounts, no shipment/charge)
+ * - job_expense: Job Expense from Accounts Master toggle (shipment + charge, SI parity)
+ * - job_master / job_house: Job Create-SI (existing job flows)
+ * GST/TDS stay on SI edit after create.
+ */
+export type VendorInvoiceCreationContext =
+  | "accounts"
+  | "indirect_expense"
+  | "job_expense"
+  | "job_master"
+  | "job_house";
+
+export const VENDOR_INVOICE_EXPENSE_TYPE_OPTIONS = [
+  { value: "job_expense" as const, label: "Job Expense" },
+  { value: "indirect_expense" as const, label: "Indirect Expense" },
+];
+
+const VENDOR_INVOICE_EXPENSE_TYPE_STORAGE_KEY =
+  "vendorInvoiceExpenseTypeByRecord";
+
+/**
+ * Accounts / Direct paths may edit shipment in preview.
+ * Job pages (job_master / job_house) keep shipment locked unless reviewing a Direct upload.
+ */
+export function canSelectVendorInvoiceExpenseType(
+  context: VendorInvoiceCreationContext | null | undefined,
+): boolean {
+  return (
+    context == null ||
+    context === "accounts" ||
+    context === "indirect_expense" ||
+    context === "job_expense"
+  );
+}
+
+/** Persist upload Expense Type until Review (same browser session). */
+export function rememberVendorInvoiceExpenseType(
+  recordId: number,
+  context: "job_expense" | "indirect_expense",
+): void {
+  if (!Number.isFinite(recordId)) return;
+  try {
+    const raw = sessionStorage.getItem(VENDOR_INVOICE_EXPENSE_TYPE_STORAGE_KEY);
+    const map =
+      raw && typeof raw === "string" ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[String(recordId)] = context;
+    sessionStorage.setItem(
+      VENDOR_INVOICE_EXPENSE_TYPE_STORAGE_KEY,
+      JSON.stringify(map),
+    );
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function recallVendorInvoiceExpenseType(
+  recordId: number,
+): "job_expense" | "indirect_expense" | null {
+  try {
+    const raw = sessionStorage.getItem(VENDOR_INVOICE_EXPENSE_TYPE_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, string>;
+    const value = map[String(recordId)];
+    if (value === "job_expense" || value === "indirect_expense") return value;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+/**
+ * Resolve Expense Type for review/start. Default is always Job Expense.
+ * Prefers session memory, then stamped extracted_data.creation_context.
+ */
+export function resolveVendorInvoiceExpenseType(
+  record?: VendorInvoiceRecord | null,
+): "job_expense" | "indirect_expense" {
+  if (record?.id != null) {
+    const remembered = recallVendorInvoiceExpenseType(record.id);
+    if (remembered) return remembered;
+  }
+  const extracted = record?.extracted_data;
+  const raw = String(
+    extracted?.creation_context ??
+      extracted?.supplier_invoice_payload?.creation_context ??
+      "",
+  )
+    .trim()
+    .toLowerCase();
+  if (raw === "indirect_expense" || raw === "accounts") return "indirect_expense";
+  return "job_expense";
+}
+
+/** Indirect Expense: account-based CRJ (no shipment / charge master). */
+export function isIndirectExpenseContext(
+  context: VendorInvoiceCreationContext | null | undefined,
+): boolean {
+  return context === "accounts" || context === "indirect_expense";
+}
+
+/** Job Expense: shipment + charge lines (manual CRJ parity). */
+export function isJobExpenseContext(
+  context: VendorInvoiceCreationContext | null | undefined,
+): boolean {
+  return (
+    context === "job_master" ||
+    context === "job_house" ||
+    context === "job_expense"
+  );
+}
+
+/** Display account as `{account_name} - {code}` (Indirect Expense / CoA preview). */
+export function formatVendorInvoiceAccountDisplay(
+  accountName?: string | null,
+  accountCode?: string | null,
+): string {
+  const code = textValue(accountCode);
+  let name = textValue(accountName);
+  if (name && code) {
+    // Normalize older "code - name - …" storage to name - code.
+    if (name.startsWith(`${code} - `)) {
+      name = name.slice(code.length + 3).trim();
+    }
+    if (name.endsWith(` - ${code}`)) return name;
+    return `${name} - ${code}`;
+  }
+  return name || code;
+}
+
+/** Same shape as SupplierInvoiceJobPrefillCharge — job estimate/house cost candidates. */
+export type VendorInvoiceCandidateCharge = {
+  shipment_no: string;
+  charge_id: number | null;
+  charge_name?: string;
+  currency_id?: string | number | null;
+  roe?: string | number | null;
+  amount?: string | number | null;
+  supplier_code?: string;
+  supplier_name?: string;
+};
+
+export type VendorInvoiceAutomationSession = {
+  shipmentNo: string;
+  creation_context: VendorInvoiceCreationContext;
+  candidate_charges?: VendorInvoiceCandidateCharge[];
+};
 
 export interface VendorInvoiceOverrideDraft {
   day_book_id: string;
@@ -222,11 +383,19 @@ export function getHouseShipmentNo(house: Record<string, unknown>): string {
 export async function uploadVendorInvoicePdf(
   files: File[],
   shipmentNo?: string,
+  creationContext?: VendorInvoiceCreationContext,
 ): Promise<{ recordId: number; filename: string }> {
   const fd = new FormData();
   files.forEach((f) => fd.append("invoice_attachments", f));
   const shipment = String(shipmentNo ?? "").trim();
   if (shipment) fd.append("shipment_no", shipment);
+  const expenseType =
+    creationContext === "indirect_expense" || creationContext === "accounts"
+      ? "indirect_expense"
+      : creationContext
+        ? "job_expense"
+        : "";
+  if (expenseType) fd.append("creation_context", expenseType);
   const { data } = await invoiceApi.post<UploadResult>(
     VENDOR_INVOICE_AUTOMATION_URLS.upload,
     fd,
@@ -236,6 +405,9 @@ export async function uploadVendorInvoicePdf(
   const recordId = uploaded?.record_id;
   if (recordId == null) {
     throw new Error("Upload succeeded but no record id was returned.");
+  }
+  if (expenseType === "job_expense" || expenseType === "indirect_expense") {
+    rememberVendorInvoiceExpenseType(recordId, expenseType);
   }
   return {
     recordId,
@@ -347,7 +519,8 @@ export async function startVendorInvoiceCreation(
 
 export interface VendorInvoiceStartCharge {
   shipment_no: string;
-  charge_id: number;
+  /** Null/omit for accounts direct-account rows (SI parity). */
+  charge_id: number | null;
   charge_name: string;
   currency_id: number;
   roe: string;
@@ -355,7 +528,12 @@ export interface VendorInvoiceStartCharge {
   amount_in_local: string;
   Dr_Cr: string;
   narration: string;
-  tax_code: string;
+  /** Optional — SI does not always require SAC (e.g. overseas). */
+  tax_code?: string;
+  account_code?: string;
+  account_name?: string;
+  subledger_code?: string;
+  CRN?: string;
 }
 
 export interface VendorInvoiceStartPayload {
@@ -377,6 +555,9 @@ export interface VendorInvoiceStartPayload {
   location_gst_no: string;
   /** Overseas CRJ daybook — same as Supplier Invoice is_agent */
   is_agent: boolean;
+  /** Always false on this automation path (RCM out of scope). */
+  is_rcm: false;
+  creation_context: VendorInvoiceCreationContext;
   charges_data: VendorInvoiceStartCharge[];
 }
 
@@ -419,6 +600,90 @@ function idString(value: unknown): string {
   return Number.isFinite(num) && num > 0 ? String(num) : "";
 }
 
+export function isJobVendorInvoiceContext(
+  context: VendorInvoiceCreationContext | null | undefined,
+): boolean {
+  // Job pages only — candidate charge prefill; Accounts job_expense has no job candidates.
+  return context === "job_master" || context === "job_house";
+}
+
+function normalizeSupplierMatchKey(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/** INV header Cr → charge Dr; CRN header Dr → charge Cr (SI defaults). */
+export function defaultChargeDrCrFromHeader(headerDrCr: unknown): string {
+  return normalizeVendorInvoiceDrCr(headerDrCr) === "DR" ? "CR" : "DR";
+}
+
+/** Same vendor filter as SupplierInvoiceCreate.applyPrefillChargesForSupplier. */
+export function filterVendorInvoiceCandidateCharges(
+  candidates: VendorInvoiceCandidateCharge[] | null | undefined,
+  supplierCodeRaw?: string | null,
+  supplierNameRaw?: string | null,
+): VendorInvoiceCandidateCharge[] {
+  const rows = Array.isArray(candidates) ? candidates : [];
+  const supplierCode = textValue(supplierCodeRaw);
+  const supplierName = textValue(supplierNameRaw);
+  if (!supplierCode && !supplierName) return [];
+
+  const codeKey = normalizeSupplierMatchKey(supplierCode);
+  const nameKey = normalizeSupplierMatchKey(supplierName);
+  return rows.filter((c) => {
+    const rowCode = normalizeSupplierMatchKey(textValue(c.supplier_code));
+    const rowName = normalizeSupplierMatchKey(textValue(c.supplier_name));
+    if (codeKey && rowCode && rowCode === codeKey) return true;
+    if (nameKey && rowName && rowName === nameKey) return true;
+    return false;
+  });
+}
+
+/** Map job candidates → override charge rows (operational only; no GST/TDS). */
+export function mapCandidateChargesToOverrideCharges(
+  candidates: VendorInvoiceCandidateCharge[],
+  fallbackShipmentNo: string,
+  headerDrCr: string,
+): VendorInvoiceOverrideCharge[] {
+  const shipmentFallback = textValue(fallbackShipmentNo);
+  const lineDrCr = defaultChargeDrCrFromHeader(headerDrCr);
+
+  return candidates
+    .map((c) => {
+      const chargeId = c.charge_id != null ? Number(c.charge_id) : NaN;
+      if (!Number.isFinite(chargeId) || chargeId <= 0) return null;
+      const amount = toAmountString(c.amount);
+      if (!amount) return null;
+      const roe = toAmountString(c.roe, "1.00");
+      const amountNum = Number(amount);
+      const roeNum = Number(roe);
+      const local =
+        Number.isFinite(amountNum) && Number.isFinite(roeNum)
+          ? (amountNum * roeNum).toFixed(2)
+          : amount;
+      const shipment = textValue(c.shipment_no) || shipmentFallback;
+      const chargeName = textValue(c.charge_name);
+      return {
+        shipment_no: shipment,
+        charge_id: String(chargeId),
+        charge_name: chargeName,
+        account_id: "",
+        account_code: "",
+        account_name: "",
+        subledger_code: "",
+        CRN: "Cost",
+        currency_id: idString(c.currency_id),
+        currency_code: "",
+        roe,
+        amount,
+        amount_in_local: local,
+        Dr_Cr: lineDrCr,
+        narration: chargeName,
+        tax_code: "",
+      } satisfies VendorInvoiceOverrideCharge;
+    })
+    .filter(Boolean) as VendorInvoiceOverrideCharge[];
+}
+
 function emptyOverrideCharge(
   shipmentNo: string,
   headerDrCr: string,
@@ -427,12 +692,17 @@ function emptyOverrideCharge(
     shipment_no: shipmentNo,
     charge_id: "",
     charge_name: "",
+    account_id: "",
+    account_code: "",
+    account_name: "",
+    subledger_code: "",
+    CRN: "Cost",
     currency_id: "",
     currency_code: "",
     roe: "1.00",
     amount: "",
     amount_in_local: "",
-    Dr_Cr: headerDrCr,
+    Dr_Cr: defaultChargeDrCrFromHeader(headerDrCr),
     narration: "",
     tax_code: "",
   };
@@ -453,6 +723,11 @@ export function buildVendorInvoiceOverrideDraft(
           shipment_no: headerShipment || textValue(row.shipment_no),
           charge_id: idString(row.charge_id),
           charge_name: textValue(row.charge_name),
+          account_id: idString(row.account_id),
+          account_code: textValue(row.account_code),
+          account_name: textValue(row.account_name),
+          subledger_code: textValue(row.subledger_code),
+          CRN: textValue(row.CRN) || "Cost",
           currency_id: idString(row.currency_id) || idString(extracted?.currency_id),
           currency_code:
             textValue(row.currency_code) || textValue(extracted?.currency_code),
@@ -493,6 +768,73 @@ export function isOverseasCrjDaybook(dayBookName?: string | null): boolean {
   return textValue(dayBookName).toUpperCase().includes("OVERSEAS");
 }
 
+function parseMoneyNumber(value: string | number | null | undefined): number | null {
+  const raw = String(value ?? "")
+    .replace(/,/g, "")
+    .trim();
+  if (!raw) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+/**
+ * SI-style approved = |sum(Dr) − sum(Cr)| of amount_in_local.
+ * Charge GST is ignored (Calculate GST on SI edit).
+ */
+export function approvedAmountFromVendorCharges(
+  charges: Array<{
+    amount?: string | number | null;
+    amount_in_local?: string | number | null;
+    Dr_Cr?: string | null;
+  }>,
+  headerDrCr?: string | null,
+): string {
+  const header = normalizeVendorInvoiceDrCr(headerDrCr) || "DR";
+  let net = 0;
+  let saw = false;
+  for (const row of charges) {
+    const amt =
+      parseMoneyNumber(row.amount_in_local) ?? parseMoneyNumber(row.amount);
+    if (amt == null) continue;
+    saw = true;
+    const side = normalizeVendorInvoiceDrCr(row.Dr_Cr) || header;
+    net += side === "CR" ? -amt : amt;
+  }
+  if (!saw) return "";
+  return toAmountString(Math.abs(net));
+}
+
+export function differenceAmountFromApproved(
+  invCrnAmount: string | number | null | undefined,
+  approvedAmount: string | number | null | undefined,
+): string {
+  const inv = parseMoneyNumber(invCrnAmount);
+  const approved = parseMoneyNumber(approvedAmount);
+  if (inv == null || approved == null) return "";
+  return toAmountString(inv - approved);
+}
+
+/** Drop shipment/global-search noise from Indirect Expense enrichment text. */
+export function filterIndirectExpenseEnrichmentError(
+  message?: string | null,
+): string {
+  const raw = String(message ?? "").trim();
+  if (!raw) return "";
+  return raw
+    .split(/\s*;\s*/)
+    .map((part) => part.trim())
+    .filter((part) => {
+      const lower = part.toLowerCase();
+      if (!part) return false;
+      if (lower.includes("shipment")) return false;
+      if (lower.includes("global-search")) return false;
+      if (lower.includes("container")) return false;
+      if (lower.includes("charge master")) return false;
+      return true;
+    })
+    .join("; ");
+}
+
 export function isVendorInvoiceAlreadyCreated(status?: string | null): boolean {
   return normalizeStatus(status) === "INVOICE_CREATED";
 }
@@ -502,13 +844,27 @@ function hasPositiveId(value: string): boolean {
   return Number.isFinite(num) && num > 0;
 }
 
+/** SI direct-account row: GL filled, charge/shipment optional. */
+export function isAccountBasedVendorChargeRow(row: {
+  account_id?: string | number | null;
+  account_code?: string | null;
+  account_name?: string | null;
+}): boolean {
+  return (
+    hasPositiveId(idString(row.account_id)) ||
+    Boolean(textValue(row.account_code)) ||
+    Boolean(textValue(row.account_name))
+  );
+}
+
 /** True only when every start-creation override field is present. */
 export function isVendorInvoiceOverrideReady(
   shipmentNo: string,
   draft: VendorInvoiceOverrideDraft | null | undefined,
+  creationContext: VendorInvoiceCreationContext = "job_expense",
 ): boolean {
   return !hasVendorInvoiceOverrideFieldErrors(
-    getVendorInvoiceOverrideFieldErrors(shipmentNo, draft),
+    getVendorInvoiceOverrideFieldErrors(shipmentNo, draft, creationContext),
   );
 }
 
@@ -517,20 +873,28 @@ export type VendorInvoiceFieldErrors = {
   charges: Array<Partial<Record<string, string>>>;
 };
 
-/** Same required rules as create payload / ready check — for click-time field borders. */
+/**
+ * Pre-create checks aligned with Supplier Invoice create (operational draft only).
+ * Indirect Expense: account amounts only (no shipment/charge).
+ * Job Expense: shipment + charge required (manual CRJ parity).
+ * GST/TDS calculate + supporting-doc gates remain on SI edit after redirect.
+ */
 export function getVendorInvoiceOverrideFieldErrors(
   shipmentNo: string,
   draft: VendorInvoiceOverrideDraft | null | undefined,
+  creationContext: VendorInvoiceCreationContext = "job_expense",
 ): VendorInvoiceFieldErrors {
   const header: VendorInvoiceFieldErrors["header"] = {};
   const charges: VendorInvoiceFieldErrors["charges"] = [];
+  const indirect = isIndirectExpenseContext(creationContext);
   if (!draft) {
-    header.shipment_no = "Shipment number is required";
+    if (!indirect) header.shipment_no = "Shipment number is required";
     return { header, charges };
   }
   const shipment = shipmentNo.trim();
-  if (!shipment) header.shipment_no = "Shipment number is required";
+  if (!shipment && !indirect) header.shipment_no = "Shipment number is required";
   if (!hasPositiveId(draft.day_book_id)) header.day_book_id = "Day Book is required";
+  // SI: India + LOCAL CRJ requires state; overseas may omit (same as is_agent daybook).
   if (!isOverseasCrjDaybook(draft.day_book_name) && !hasPositiveId(draft.state_id)) {
     header.state_id = "State is required";
   }
@@ -545,22 +909,41 @@ export function getVendorInvoiceOverrideFieldErrors(
   }
   if (!normalizeVendorInvoiceDrCr(draft.Dr_Cr)) header.Dr_Cr = "Dr/Cr is required";
   if (!draft.charges_data.length) {
-    header.charges_data = "At least one charge line is required";
+    header.charges_data = indirect
+      ? "At least one amount line is required"
+      : "At least one charge line is required";
   } else {
+    const hasNonZeroAmount = draft.charges_data.some((row) => {
+      const n = Number(textValue(row.amount).replace(/,/g, ""));
+      return Number.isFinite(n) && n !== 0;
+    });
+    if (!hasNonZeroAmount) {
+      header.charges_data = indirect
+        ? "Please enter at least one amount before saving."
+        : "Please enter at least one charge before saving.";
+    }
     draft.charges_data.forEach((row, index) => {
       const rowErrors: Partial<Record<string, string>> = {};
       const lineShipment = textValue(row.shipment_no) || shipment;
-      if (!lineShipment) rowErrors.shipment_no = "Shipment no. is required";
-      if (!hasPositiveId(row.charge_id) || !textValue(row.charge_name)) {
-        rowErrors.charge_id = "Charge is required";
+      if (!indirect) {
+        if (!lineShipment) rowErrors.shipment_no = "Shipment no. is required";
+        if (!hasPositiveId(row.charge_id) || !textValue(row.charge_name)) {
+          rowErrors.charge_id = "Charge is required";
+        }
       }
       if (!hasPositiveId(row.currency_id)) rowErrors.currency_id = "Currency is required";
       if (!textValue(row.roe)) rowErrors.roe = "ROE is required";
       if (!textValue(row.amount)) rowErrors.amount = "Amount is required";
       if (!textValue(row.amount_in_local)) rowErrors.amount_in_local = "Local amount is required";
       if (!normalizeVendorInvoiceDrCr(row.Dr_Cr)) rowErrors.Dr_Cr = "Dr/Cr is required";
-      if (!textValue(row.narration)) rowErrors.narration = "Narration is required";
-      if (!textValue(row.tax_code)) rowErrors.tax_code = "Tax code is required";
+      if (indirect) {
+        if (!textValue(row.narration)) {
+          rowErrors.narration = "Narration is required";
+        }
+      } else if (!textValue(row.narration) && !textValue(row.charge_name)) {
+        rowErrors.narration = "Charge name is required";
+      }
+      // tax_code / SAC not always required (overseas / ops without GST) — SI parity.
       charges[index] = rowErrors;
     });
   }
@@ -586,9 +969,11 @@ export function buildVendorInvoiceStartPayload(
   recordId: number,
   shipmentNo: string,
   draft: VendorInvoiceOverrideDraft,
+  creationContext: VendorInvoiceCreationContext = "job_expense",
 ): VendorInvoiceStartPayload {
+  const indirect = isIndirectExpenseContext(creationContext);
   const shipment = shipmentNo.trim();
-  if (!shipment) throw new Error("Shipment number is required.");
+  if (!shipment && !indirect) throw new Error("Shipment number is required.");
 
   const date = toIsoDateString(draft.date);
   if (!date) throw new Error("Date is required.");
@@ -600,9 +985,21 @@ export function buildVendorInvoiceStartPayload(
   if (!textValue(draft.agent_name)) throw new Error("Vendor/Supplier is required.");
   const headerDrCr = normalizeVendorInvoiceDrCr(draft.Dr_Cr);
   if (!headerDrCr) throw new Error("Dr/Cr is required.");
-  if (!draft.charges_data.length) throw new Error("At least one charge line is required.");
+  if (!draft.charges_data.length) {
+    throw new Error(
+      indirect
+        ? "At least one amount line is required."
+        : "At least one charge line is required.",
+    );
+  }
 
   const overseas = isOverseasCrjDaybook(draft.day_book_name);
+  // Normalize legacy "accounts" → explicit indirect_expense for create payload.
+  const normalizedContext: VendorInvoiceCreationContext = indirect
+    ? "indirect_expense"
+    : creationContext === "job_expense"
+      ? "job_expense"
+      : creationContext;
   return {
     record_ids: [recordId],
     shipment_no: shipment,
@@ -623,15 +1020,39 @@ export function buildVendorInvoiceStartPayload(
     agent_name: textValue(draft.agent_name),
     Dr_Cr: headerDrCr,
     customer_gst_no: textValue(draft.customer_gst_no),
-    location_gst_no: textValue(draft.location_gst_no),
+    // Location GST is PRQ-only — keep blank for vendor invoice automation.
+    location_gst_no: "",
     is_agent: overseas,
+    is_rcm: false,
+    creation_context: normalizedContext,
+    // Operational lines only — no GST/TDS amounts (Calculate GST/TDS on SI edit).
     charges_data: draft.charges_data.map((row, index) => {
       const line = index + 1;
-      const lineShipment = textValue(row.shipment_no) || shipment;
+      const lineShipment = indirect ? "" : textValue(row.shipment_no) || shipment;
       const lineDrCr = normalizeVendorInvoiceDrCr(row.Dr_Cr);
-      if (!lineShipment) throw new Error(`Charge line ${line}: shipment no. is required.`);
-      if (!textValue(row.narration)) throw new Error(`Charge line ${line}: narration is required.`);
-      if (!textValue(row.tax_code)) throw new Error(`Charge line ${line}: tax code is required.`);
+      const accountLabel = formatVendorInvoiceAccountDisplay(
+        row.account_name,
+        row.account_code,
+      );
+      const narration =
+        textValue(row.narration) ||
+        textValue(row.charge_name) ||
+        (!indirect ? accountLabel : "");
+      if (!indirect) {
+        if (!lineShipment) {
+          throw new Error(`Charge line ${line}: shipment no. is required.`);
+        }
+        if (!hasPositiveId(row.charge_id)) {
+          throw new Error(`Charge line ${line}: charge is required.`);
+        }
+      }
+      if (!narration) {
+        throw new Error(
+          indirect
+            ? `Line ${line}: narration is required.`
+            : `Charge line ${line}: charge name is required.`,
+        );
+      }
       if (!textValue(row.amount)) throw new Error(`Charge line ${line}: amount is required.`);
       if (!textValue(row.amount_in_local)) {
         throw new Error(`Charge line ${line}: local amount is required.`);
@@ -639,15 +1060,26 @@ export function buildVendorInvoiceStartPayload(
       if (!lineDrCr) throw new Error(`Charge line ${line}: Dr/Cr is required.`);
       return {
         shipment_no: lineShipment,
-        charge_id: positiveId(row.charge_id, `Charge line ${line}: charge`),
-        charge_name: textValue(row.charge_name),
+        charge_id:
+          !indirect && hasPositiveId(row.charge_id)
+            ? positiveId(row.charge_id, `Charge line ${line}: charge`)
+            : null,
+        charge_name: indirect
+          ? narration
+          : textValue(row.charge_name) || narration,
         currency_id: positiveId(row.currency_id, `Charge line ${line}: currency`),
         roe: toAmountString(row.roe, "1.00"),
         amount: toAmountString(row.amount),
         amount_in_local: toAmountString(row.amount_in_local),
         Dr_Cr: lineDrCr,
-        narration: textValue(row.narration),
+        narration,
         tax_code: textValue(row.tax_code),
+        // Indirect: account/SL optional (manual preview or later on SI).
+        account_code: textValue(row.account_code) || undefined,
+        account_name:
+          textValue(row.account_name) || accountLabel || undefined,
+        subledger_code: textValue(row.subledger_code) || undefined,
+        CRN: textValue(row.CRN) || "Cost",
       };
     }),
   };

@@ -3,7 +3,12 @@ import axios from "axios";
 import { useIsAdminUser } from "../../../hooks/useIsAdminUser";
 import { FilePreviewModal, isViewableFileUrl } from "./automationFilePreview";
 import { VendorInvoiceAutomationModal } from "../../../components/VendorInvoiceAutomationModal";
-import type { VendorInvoiceRecord } from "../../../utils/vendorInvoiceAutomation";
+import {
+  rememberVendorInvoiceExpenseType,
+  resolveVendorInvoiceExpenseType,
+  VENDOR_INVOICE_EXPENSE_TYPE_OPTIONS,
+  type VendorInvoiceRecord,
+} from "../../../utils/vendorInvoiceAutomation";
 
 const invoiceApi = axios.create({
   baseURL: `${import.meta.env.VITE_API_BASE_URL}ai-workflow`,
@@ -84,7 +89,9 @@ interface FilesResponse {
 }
 
 interface UploadResult {
-  uploaded: Array<{ filename: string; size_kb: number; id?: number }>;
+  record_id?: number;
+  file_name?: string;
+  uploaded?: Array<{ filename: string; size_kb: number; id?: number }>;
   errors?: Array<{ filename: string; error: string }>;
   error?: boolean;
 }
@@ -415,6 +422,9 @@ const UploadModal: FC<UploadModalProps> = ({ onClose, onUploaded }) => {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [results, setResults] = useState<UploadResult | null>(null);
+  const [expenseType, setExpenseType] = useState<"job_expense" | "indirect_expense">(
+    "job_expense",
+  );
 
   const addFiles = (fl: FileList | null) => {
     if (!fl) return;
@@ -431,6 +441,7 @@ const UploadModal: FC<UploadModalProps> = ({ onClose, onUploaded }) => {
     setUploading(true); setProgress(20); setResults(null);
     const fd = new FormData();
     files.forEach(f => fd.append("invoice_attachments", f));
+    fd.append("creation_context", expenseType);
     try {
       setProgress(70);
       const { data } = await invoiceApi.post<UploadResult>(ALL_URL.upload, fd, {
@@ -440,6 +451,10 @@ const UploadModal: FC<UploadModalProps> = ({ onClose, onUploaded }) => {
         },
       });
       setProgress(100);
+      const recordId = data?.record_id ?? data?.uploaded?.[0]?.id;
+      if (recordId != null) {
+        rememberVendorInvoiceExpenseType(recordId, expenseType);
+      }
       // setResults(data);
       setFiles([]);
       onUploaded();
@@ -460,6 +475,46 @@ const UploadModal: FC<UploadModalProps> = ({ onClose, onUploaded }) => {
           <button className="modal-close" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              marginBottom: 14,
+              flexWrap: "nowrap",
+            }}
+          >
+            <div className="zone-label" style={{ margin: 0, whiteSpace: "nowrap" }}>
+              <div className="zone-dot" />Expense Type
+            </div>
+            <select
+              value={expenseType}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (value === "job_expense" || value === "indirect_expense") {
+                  setExpenseType(value);
+                }
+              }}
+              disabled={uploading}
+              style={{
+                width: 250,
+                flex: "0 0 250px",
+                padding: "10px 12px",
+                borderRadius: 10,
+                border: "1px solid var(--border2)",
+                background: "var(--surface)",
+                color: "var(--text)",
+                fontFamily: "inherit",
+                fontSize: "0.9rem",
+              }}
+            >
+              {VENDOR_INVOICE_EXPENSE_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="zone-label"><div className="zone-dot" />Invoice Attachments</div>
           <div
             className={`drop-zone${dragOver ? " over" : ""}`}
@@ -1098,6 +1153,11 @@ const Invoice: FC = () => {
       <VendorInvoiceAutomationModal
         opened={reviewRecord != null}
         shipmentNo=""
+        creationContext={
+          reviewRecord
+            ? resolveVendorInvoiceExpenseType(reviewRecord as VendorInvoiceRecord)
+            : "job_expense"
+        }
         reviewRecord={reviewRecord as VendorInvoiceRecord | null}
         onClose={() => setReviewRecord(null)}
         onStarted={() => {

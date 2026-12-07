@@ -1035,6 +1035,10 @@ function HouseCreate() {
     vendorInvoiceAutomationShipmentNo,
     setVendorInvoiceAutomationShipmentNo,
   ] = useState<string | null>(null);
+  const [
+    vendorInvoiceAutomationContext,
+    setVendorInvoiceAutomationContext,
+  ] = useState<import("../../../utils/vendorInvoiceAutomation").VendorInvoiceCreationContext>("job_house");
 
   const [
     paymentRequestAutomationShipmentNo,
@@ -1054,7 +1058,10 @@ function HouseCreate() {
   }, []);
 
 
-  const openVendorInvoiceAutomation = useCallback((shipmentNo: string) => {
+  const openVendorInvoiceAutomation = useCallback((
+    shipmentNo: string,
+    creation_context: import("../../../utils/vendorInvoiceAutomation").VendorInvoiceCreationContext = "job_house",
+  ) => {
     const normalized = shipmentNo.trim();
     if (!normalized) {
       ToastNotification({
@@ -1063,6 +1070,7 @@ function HouseCreate() {
       });
       return;
     }
+    setVendorInvoiceAutomationContext(creation_context);
     setVendorInvoiceAutomationShipmentNo(normalized);
   }, []);
 
@@ -6585,7 +6593,11 @@ function HouseCreate() {
       <VendorInvoiceAutomationModal
         opened={vendorInvoiceAutomationShipmentNo != null}
         shipmentNo={vendorInvoiceAutomationShipmentNo ?? ""}
-        onClose={() => setVendorInvoiceAutomationShipmentNo(null)}
+        creationContext={vendorInvoiceAutomationContext}
+        onClose={() => {
+          setVendorInvoiceAutomationShipmentNo(null);
+          setVendorInvoiceAutomationContext("job_house");
+        }}
       />
       <PaymentRequestAutomationModal
         opened={paymentRequestAutomationShipmentNo != null}
