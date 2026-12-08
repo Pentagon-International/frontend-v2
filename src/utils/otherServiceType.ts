@@ -24,9 +24,12 @@ export function resolveEffectiveServiceFromTransport(
   transportMode: string,
   fullGroupage: string,
 ): EffectiveServiceType {
-  if (transportMode === "SEA" && fullGroupage === "FULL") return "FCL";
-  if (transportMode === "SEA" && fullGroupage === "GROUPAGE") return "LCL";
-  if (transportMode === "NA") return "INLAND";
+  const mode = (transportMode || "").trim().toUpperCase();
+  const fg = (fullGroupage || "").trim().toUpperCase();
+
+  // SEA/INLAND + FULL → FCL; SEA/INLAND + GROUPAGE → LCL; AIR/NA → Air
+  if ((mode === "SEA" || mode === "INLAND") && fg === "FULL") return "FCL";
+  if ((mode === "SEA" || mode === "INLAND") && fg === "GROUPAGE") return "LCL";
   return "AIR";
 }
 
@@ -60,7 +63,9 @@ export function isOtherServiceInland(
 ): boolean {
   if (!serviceCode) return false;
   const selected = findOtherService(otherServicesData, serviceCode);
-  return (selected?.transport_mode || "") === "NA";
+  const mode = (selected?.transport_mode || "").trim().toUpperCase();
+  // Inland identity (trade/booking) — independent of cargo FCL/LCL/Air format
+  return mode === "NA" || mode === "INLAND";
 }
 
 export function usesAirCargoStructure(effectiveServiceType: string): boolean {

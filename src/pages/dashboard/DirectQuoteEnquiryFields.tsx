@@ -753,7 +753,7 @@ export default function DirectQuoteEnquiryFields({
                               selectedService?.label || "",
                             );
                             if (
-                              (selectedService?.transport_mode || "") !== "NA"
+                              !isInlandOtherService(selectedService?.value)
                             ) {
                               serviceForm.setFieldValue(
                                 `service_details.${serviceIndex}.trade`,

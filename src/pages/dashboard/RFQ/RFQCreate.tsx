@@ -3202,15 +3202,14 @@ function RFQCreate() {
                   const transportMode =
                     selectedOtherService.transport_mode || "";
                   const fullGroupage = selectedOtherService.full_groupage || "";
-                  if (transportMode === "SEA" && fullGroupage === "FULL") {
+                  const cargoStructure = resolveEffectiveServiceFromTransport(
+                    transportMode,
+                    fullGroupage,
+                  );
+                  if (cargoStructure === "FCL") {
                     isOthersWithFCL = true;
-                  } else if (
-                    transportMode === "SEA" &&
-                    fullGroupage === "GROUPAGE"
-                  ) {
+                  } else if (cargoStructure === "LCL") {
                     isOthersWithLCL = true;
-                  } else if (transportMode === "NA") {
-                    isOthersWithInland = true;
                   } else {
                     isOthersWithAIR = true;
                   }
@@ -3497,15 +3496,14 @@ function RFQCreate() {
                   const transportMode =
                     selectedOtherService.transport_mode || "";
                   const fullGroupage = selectedOtherService.full_groupage || "";
-                  if (transportMode === "SEA" && fullGroupage === "FULL") {
+                  const cargoStructure = resolveEffectiveServiceFromTransport(
+                    transportMode,
+                    fullGroupage,
+                  );
+                  if (cargoStructure === "FCL") {
                     isOthersWithFCL = true;
-                  } else if (
-                    transportMode === "SEA" &&
-                    fullGroupage === "GROUPAGE"
-                  ) {
+                  } else if (cargoStructure === "LCL") {
                     isOthersWithLCL = true;
-                  } else if (transportMode === "NA") {
-                    isOthersWithInland = true;
                   } else {
                     isOthersWithAIR = true;
                   }
@@ -3735,15 +3733,14 @@ function RFQCreate() {
             if (selectedOtherService) {
               const transportMode = selectedOtherService.transport_mode || "";
               const fullGroupage = selectedOtherService.full_groupage || "";
-              if (transportMode === "SEA" && fullGroupage === "FULL") {
+              const cargoStructure = resolveEffectiveServiceFromTransport(
+                transportMode,
+                fullGroupage,
+              );
+              if (cargoStructure === "FCL") {
                 isOthersWithFCL = true;
-              } else if (
-                transportMode === "SEA" &&
-                fullGroupage === "GROUPAGE"
-              ) {
+              } else if (cargoStructure === "LCL") {
                 isOthersWithLCL = true;
-              } else if (transportMode === "NA") {
-                isOthersWithInland = true;
               } else {
                 isOthersWithAIR = true;
               }
@@ -5669,8 +5666,9 @@ function RFQCreate() {
                                         );
 
                                         if (
-                                          (selectedService.transport_mode ||
-                                            "") !== "NA"
+                                          !isInlandOtherService(
+                                            selectedService.value,
+                                          )
                                         ) {
                                           serviceForm.setFieldValue(
                                             `service_details.${serviceIndex}.trade`,
@@ -7183,26 +7181,11 @@ function RFQCreate() {
                                                         const fullGroupage =
                                                           selectedOtherService.full_groupage ||
                                                           "";
-                                                        if (
-                                                          transportMode ===
-                                                            "SEA" &&
-                                                          fullGroupage ===
-                                                            "FULL"
-                                                        ) {
-                                                          effectiveServiceType =
-                                                            "FCL";
-                                                        } else if (
-                                                          transportMode ===
-                                                            "SEA" &&
-                                                          fullGroupage ===
-                                                            "GROUPAGE"
-                                                        ) {
-                                                          effectiveServiceType =
-                                                            "LCL";
-                                                        } else {
-                                                          effectiveServiceType =
-                                                            "AIR";
-                                                        }
+                                                        effectiveServiceType =
+                                                          resolveEffectiveServiceFromTransport(
+                                                            transportMode,
+                                                            fullGroupage,
+                                                          );
                                                       }
                                                     }
                                                     return (
@@ -7251,23 +7234,11 @@ function RFQCreate() {
                                                     const fullGroupage =
                                                       selectedOtherService.full_groupage ||
                                                       "";
-                                                    if (
-                                                      transportMode === "SEA" &&
-                                                      fullGroupage === "FULL"
-                                                    ) {
-                                                      effectiveServiceType =
-                                                        "FCL";
-                                                    } else if (
-                                                      transportMode === "SEA" &&
-                                                      fullGroupage ===
-                                                        "GROUPAGE"
-                                                    ) {
-                                                      effectiveServiceType =
-                                                        "LCL";
-                                                    } else {
-                                                      effectiveServiceType =
-                                                        "AIR";
-                                                    }
+                                                    effectiveServiceType =
+                                                      resolveEffectiveServiceFromTransport(
+                                                        transportMode,
+                                                        fullGroupage,
+                                                      );
                                                   }
                                                 }
                                                 const mapped = rows.map(
