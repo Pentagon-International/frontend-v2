@@ -107,6 +107,11 @@ export default function ReportsPage() {
           icon: <IconFileSpreadsheet size={28} color="#105476" />,
           path: "/reports/msme-report",
         },
+        {
+          label: "KB Report",
+          icon: <IconFileSpreadsheet size={28} color="#105476" />,
+          path: "/reports/kb-report",
+        },
         ...(showFapiaoReports
           ? [
               {

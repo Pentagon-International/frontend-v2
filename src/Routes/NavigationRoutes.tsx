@@ -276,6 +276,7 @@ import FapiaoReport from "../pages/reports/fapiaoReport/FapiaoReport";
 import DocumentWiseOutstanding from "../pages/reports/documentWiseOutstanding/DocumentWiseOutstanding";
 import UnadjustedCreditReport from "../pages/reports/unadjustedCreditReport/UnadjustedCreditReport";
 import MsmeReport from "../pages/reports/msmeReport/MsmeReport";
+import KbReport from "../pages/reports/kbReport/KbReport";
 import CallEntryDashboardPage from "../pages/dashboard/DashboardMaster/CallEntryDashboard";
 import CustomerOutstandingVsOverdueDashboard from "../pages/dashboard/DashboardMaster/CustomerOutstandingVsOverdueDashboard";
 import BudgetVsActualDashboard from "../pages/dashboard/DashboardMaster/BudgetVsActualDashboard";
@@ -640,6 +641,7 @@ const NavigationRoutes = () => {
             element={<UnadjustedCreditReport />}
           />
           <Route path="msme-report" element={<MsmeReport />} />
+          <Route path="kb-report" element={<KbReport />} />
         </Route>
         <Route path="/help" element={<DemoPage />} />
         <Route path="/collapse" element={<DemoPage />} />
