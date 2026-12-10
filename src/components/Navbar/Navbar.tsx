@@ -87,6 +87,7 @@ import { useState, useEffect } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import useAuthStore from "../../store/authStore";
 import { useCanAccessAccountsSubNav } from "../../hooks/useCanAccessAccountsSubNav";
+import { canAccessReports } from "../../pages/masters/customer-relationship-mapping/customerRelationshipMappingAccess";
 import { useCanAccessCheckerPage } from "../../hooks/useCanPostDocuments";
 
 const Navbar = ({
@@ -122,6 +123,7 @@ const Navbar = ({
     user?.screen_permissions?.salary_journal_voucher_upload,
   );
   const showAccountsSubNav = useCanAccessAccountsSubNav();
+  const showReports = canAccessReports(user);
   const [isSalesOpen, setIsSalesOpen] = useState(false);
   const [isTariffOpen, setIsTariffOpen] = useState(false);
   const [, setIsCustomerServiceOpen] = useState(false);
@@ -1648,18 +1650,20 @@ const Navbar = ({
               ) : (
                 <Divider my="xs" color="#D5D5D5" size="sm" />
               )}
-              <SimpleNavLink
-                label="Reports"
-                icon={IconFileAnalytics}
-                path="/reports"
-                collapsibles={{
-                  setIsSalesOpen,
-                  setIsTariffOpen,
-                  setIsCustomerServiceOpen,
-                  setIsAirOpen,
-                  setIsSeaExportOpen,
-                }}
-              />
+              {showReports && (
+                <SimpleNavLink
+                  label="Reports"
+                  icon={IconFileAnalytics}
+                  path="/reports"
+                  collapsibles={{
+                    setIsSalesOpen,
+                    setIsTariffOpen,
+                    setIsCustomerServiceOpen,
+                    setIsAirOpen,
+                    setIsSeaExportOpen,
+                  }}
+                />
+              )}
               <SimpleNavLink
                 label="Help"
                 icon={IconHelpCircle}

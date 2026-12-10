@@ -277,6 +277,7 @@ import DocumentWiseOutstanding from "../pages/reports/documentWiseOutstanding/Do
 import UnadjustedCreditReport from "../pages/reports/unadjustedCreditReport/UnadjustedCreditReport";
 import MsmeReport from "../pages/reports/msmeReport/MsmeReport";
 import KbReport from "../pages/reports/kbReport/KbReport";
+import { canAccessReports } from "../pages/masters/customer-relationship-mapping/customerRelationshipMappingAccess";
 import CallEntryDashboardPage from "../pages/dashboard/DashboardMaster/CallEntryDashboard";
 import CustomerOutstandingVsOverdueDashboard from "../pages/dashboard/DashboardMaster/CustomerOutstandingVsOverdueDashboard";
 import BudgetVsActualDashboard from "../pages/dashboard/DashboardMaster/BudgetVsActualDashboard";
@@ -293,6 +294,12 @@ import OceanExportDsr from "../pages/Ocean/OceanExportDsr";
 function NavigateKeepSearch({ to }: { to: string }) {
   const { search } = useLocation();
   return <Navigate to={{ pathname: to, search }} replace />;
+}
+
+function ReportsAccessGuard() {
+  const user = useAuthStore((state) => state.user);
+  if (!canAccessReports(user)) return <Navigate to="/" replace />;
+  return <Outlet />;
 }
 
 const NavigationRoutes = () => {
@@ -582,7 +589,7 @@ const NavigationRoutes = () => {
             <Route path="invoice/reverse" element={<InvoiceReverse />} />
           </Route>
         </Route>
-        <Route path="/reports">
+        <Route path="/reports" element={<ReportsAccessGuard />}>
           <Route index element={<ReportsPage />} />
           <Route path="job-profit" element={<JobProfit />} />
           <Route path="trial-balance" element={<TrialBalance />} />

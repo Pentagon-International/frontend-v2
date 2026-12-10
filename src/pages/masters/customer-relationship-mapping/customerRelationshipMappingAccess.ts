@@ -24,6 +24,11 @@ export function canEditCustomerRelationshipMapping(
   return Boolean(user?.is_staff) || isAccountsUser(user);
 }
 
+/** Reports section is limited to Admin (is_staff) and Accounts users. */
+export function canAccessReports(user: RelationshipMappingAccessUser): boolean {
+  return Boolean(user?.is_staff) || isAccountsUser(user);
+}
+
 /** Admin (is_staff) and Accounts users may change job date on job create/update. */
 export function canEditJobDate(
   user: RelationshipMappingAccessUser,

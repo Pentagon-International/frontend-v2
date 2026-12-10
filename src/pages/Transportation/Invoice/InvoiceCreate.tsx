@@ -58,6 +58,10 @@ import useAuthStore from "../../../store/authStore";
 import EditPageHeadingRow from "../../../components/EditPageHeadingRow";
 import { mergeEditPageAuditSources } from "../../../utils/editPageAuditInfo";
 import {
+  dedupedRequest,
+  stableRequestKey,
+} from "../../../utils/dedupedRequest";
+import {
   isCustomerMasterCode,
   pickCustomerMasterCodeFromRecords,
   resolveCustomerMasterCode,
@@ -141,13 +145,27 @@ type VatRates = {
   vat_percent: number | null;
 };
 
+const GST_RATES_CACHE_TTL_MS = 5 * 60 * 1000;
+const PARTY_LOOKUP_CACHE_TTL_MS = 30 * 1000;
+
+const cachedSearch = (endpoint: string, query: string) =>
+  dedupedRequest(
+    `party-search:${endpoint}:${query}`,
+    () => commonSearchAPI({ endpoint, query }),
+    PARTY_LOOKUP_CACHE_TTL_MS,
+  );
+
 const fetchGstRatesByStateSac = async (
   payload:
     | { state_id: number; sac_code: string }
     | { sac_code: string; agent: true }
     | { vat: true; charge_id: number; service_id: number },
 ) => {
-  return postAPICall("invoice/gst-rates-by-state-sac/", payload, API_HEADER);
+  return dedupedRequest(
+    stableRequestKey("gst-rates-by-state-sac", payload),
+    () => postAPICall("invoice/gst-rates-by-state-sac/", payload, API_HEADER),
+    GST_RATES_CACHE_TTL_MS,
+  );
 };
 
 const parseVatRatesPayload = (res: unknown): VatRates | null => {
@@ -709,7 +727,11 @@ const fetchCheckSezStatus = async (payload: {
     ) {
       body.country_id = Number(payload.country_id);
     }
-    const response = await postAPICall(URL.checkSezStatus, body, API_HEADER);
+    const response = await dedupedRequest(
+      stableRequestKey("check-sez-status", body),
+      () => postAPICall(URL.checkSezStatus, body, API_HEADER),
+      PARTY_LOOKUP_CACHE_TTL_MS,
+    );
     const root = response as {
       sez?: unknown;
       credit_day?: unknown;
@@ -1898,6 +1920,11 @@ function InvoiceCreate({
   >({});
   const gstRatesCacheRef = useRef<Map<string, GstRates>>(new Map());
   const lastGstRatesFetchKeyRef = useRef<string>("");
+  /** Saved invoice state + SAC per charge id; unchanged rows reuse stored GST rates. */
+  const savedChargeGstRef = useRef<{
+    stateId: string;
+    sacByChargeId: Map<number, string>;
+  } | null>(null);
   const roeCacheRef = useRef<Map<string, number>>(new Map());
   const pendingRoeFetchesRef = useRef<Map<string, Promise<number | null>>>(
     new Map(),
@@ -2345,6 +2372,26 @@ function InvoiceCreate({
   // Credit: all countries/branches when Bill To + address present (same API).
   // Applies due date only when pendingApplyDueDateFromCreditRef.
   // Credit resolves via CRM using service_id (job/shipment) + active branch_id when available.
+  const sezDocumentDateKey = formatDateYYYYMMDD(form.values.document_date);
+  const sezJobServiceId = parseNumericServiceId(
+    (location.state as { job?: { service_id?: number } } | null)?.job
+      ?.service_id ?? null,
+  );
+  const { activeBranchId, activeCountryId } = (() => {
+    const b =
+      user?.branches?.find((br) => br.is_default === true) ??
+      user?.branches?.[0];
+    const id = b?.branch_id;
+    const countryId = b?.country_id;
+    return {
+      activeBranchId:
+        id != null && Number.isFinite(Number(id)) ? Number(id) : null,
+      activeCountryId:
+        countryId != null && Number.isFinite(Number(countryId))
+          ? Number(countryId)
+          : null,
+    };
+  })();
   useEffect(() => {
     const customerCode = String(form.values.bill_to ?? "").trim();
     const addressRaw = String(form.values.address ?? "").trim();
@@ -2381,38 +2428,16 @@ function InvoiceCreate({
       pendingApplyDueDateFromCreditRef.current = false;
     };
 
-    const { activeBranchId, activeCountryId } = (() => {
-      const b =
-        user?.branches?.find((br) => br.is_default === true) ??
-        user?.branches?.[0];
-      const id = b?.branch_id;
-      const countryId = b?.country_id;
-      return {
-        activeBranchId:
-          id != null && Number.isFinite(Number(id)) ? Number(id) : null,
-        activeCountryId:
-          countryId != null && Number.isFinite(Number(countryId))
-            ? Number(countryId)
-            : null,
-      };
-    })();
-
     // Same SEZ tax rules as before: India/Vietnam customer only (not agent).
     const shouldApplySezTax = (isIndiaUser || isVietnamUser) && !isAgentInvoice;
 
     let cancelled = false;
     void (async () => {
-      let serviceIdForCredit = parseNumericServiceId(
-        (location.state as { job?: { service_id?: number } } | null)?.job
-          ?.service_id ?? null,
-      );
+      let serviceIdForCredit = sezJobServiceId;
       const headerNo = String(form.values.shipment_no ?? "").trim();
       if (serviceIdForCredit == null && headerNo) {
         try {
-          const results = await commonSearchAPI({
-            endpoint: URL.filterJobCreate,
-            query: headerNo,
-          });
+          const results = await cachedSearch(URL.filterJobCreate, headerNo);
           const arr = Array.isArray(results)
             ? (results as Array<Record<string, unknown>>)
             : [];
@@ -2426,9 +2451,7 @@ function InvoiceCreate({
 
       // India SEZ is date-gated; omit document_date when missing so credit still resolves.
       const indiaDocumentDate =
-        shouldApplySez && isIndiaUser
-          ? formatDateYYYYMMDD(form.values.document_date)
-          : "";
+        shouldApplySez && isIndiaUser ? sezDocumentDateKey : "";
 
       const result = await fetchCheckSezStatus({
         customer_code: customerCode,
@@ -2459,11 +2482,12 @@ function InvoiceCreate({
     isViewMode,
     form.values.bill_to,
     form.values.address,
-    form.values.document_date,
+    sezDocumentDateKey,
     form.values.shipment_no,
     addressOptions,
-    user?.branches,
-    location.state,
+    activeBranchId,
+    activeCountryId,
+    sezJobServiceId,
   ]);
 
   // Clear GST rates when Bill To becomes SEZ (SAC codes remain)
@@ -3031,6 +3055,7 @@ function InvoiceCreate({
     setAddressOptions([]);
     gstRatesCacheRef.current.clear();
     lastGstRatesFetchKeyRef.current = "";
+    savedChargeGstRef.current = null;
     setGstRatesByChargeIndex({});
     setGstRatesLoadingByIndex({});
   }, [location.key]);
@@ -3102,6 +3127,10 @@ function InvoiceCreate({
     },
     [form, isGstInvoiceUser, isKenyaUser],
   );
+  const applyBillToAddressesFromPartyRef = useRef(
+    applyBillToAddressesFromParty,
+  );
+  applyBillToAddressesFromPartyRef.current = applyBillToAddressesFromParty;
 
   // When Bill To is set from job/house invoice navigation (no SearchableSelect
   // originalData), fetch via conditional-list and apply addresses_data state/GSTN.
@@ -3118,10 +3147,7 @@ function InvoiceCreate({
 
     void (async () => {
       try {
-        const results = await commonSearchAPI({
-          endpoint,
-          query: billTo,
-        });
+        const results = await cachedSearch(endpoint, billTo);
         if (cancelled) return;
         if (!Array.isArray(results) || results.length === 0) return;
 
@@ -3136,7 +3162,7 @@ function InvoiceCreate({
         if (cancelled) return;
         if (String(form.values.bill_to ?? "").trim() !== billTo) return;
 
-        applyBillToAddressesFromParty(
+        applyBillToAddressesFromPartyRef.current(
           billTo,
           addressesData,
           "preserve",
@@ -3152,13 +3178,7 @@ function InvoiceCreate({
     };
     // form.values.address intentionally omitted: preserve snapshot at fetch start via closure + re-check bill_to
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    form.values.bill_to,
-    isAgentInvoice,
-    isCreditNoteFlow,
-    location.key,
-    applyBillToAddressesFromParty,
-  ]);
+  }, [form.values.bill_to, isAgentInvoice, isCreditNoteFlow, location.key]);
 
   // Populate form from house (HAWB) state: shipper/Bill To/address and house charges → invoice charges
   useEffect(() => {
@@ -3325,10 +3345,10 @@ function InvoiceCreate({
               if (query) {
                 void (async () => {
                   try {
-                    const results = await commonSearchAPI({
-                      endpoint: URL.allCustomers,
+                    const results = await cachedSearch(
+                      URL.allCustomers,
                       query,
-                    });
+                    );
                     if (!Array.isArray(results) || results.length === 0) return;
                     const normalized = query.toLowerCase();
                     const matched =
@@ -4167,6 +4187,22 @@ function InvoiceCreate({
                 },
               ],
     });
+    const sacByChargeId = new Map<number, string>();
+    (Array.isArray(invoiceData.charges) ? invoiceData.charges : []).forEach(
+      (c: {
+        id?: number | string | null;
+        tax_code?: string | null;
+        is_tax_row?: boolean;
+      }) => {
+        const sac = String(c.tax_code ?? "").trim();
+        if (c.id == null || !sac || c.is_tax_row === true) return;
+        sacByChargeId.set(Number(c.id), sac);
+      },
+    );
+    savedChargeGstRef.current = {
+      stateId: invoiceData.state_id != null ? String(invoiceData.state_id) : "",
+      sacByChargeId,
+    };
     const parsedHeaderRoe =
       invoiceData.roe != null
         ? typeof invoiceData.roe === "string"
@@ -4241,6 +4277,16 @@ function InvoiceCreate({
 
     const cacheKeyFor = (sac: string) =>
       applyAgentGstRates ? `agent:${sac}` : `${stateId}:${sac}`;
+
+    const savedGst = savedChargeGstRef.current;
+    const savedRatesFor = (charge: ChargeItem, sac: string) => {
+      if (!savedGst || charge.id == null) return null;
+      if (savedGst.sacByChargeId.get(Number(charge.id)) !== sac) return null;
+      if (!applyAgentGstRates && savedGst.stateId !== String(stateId)) {
+        return null;
+      }
+      return gstRatesFromCharge(charge);
+    };
 
     // Seed from charge response / cache so IGST/CGST columns can show after a
     // cancelled in-flight apply (house→invoice race with state/SAC/ROE updates).
@@ -4337,7 +4383,9 @@ function InvoiceCreate({
     }
 
     Promise.all(
-      sacs.map(async ({ idx, sac }) => {
+      sacs.map(async ({ idx, sac, charge }) => {
+        const saved = savedRatesFor(charge, sac);
+        if (saved) return { idx, rates: saved, fromCache: true };
         const cacheKey = cacheKeyFor(sac);
         const cached = gstRatesCacheRef.current.get(cacheKey);
         if (cached) return { idx, rates: cached, fromCache: true };
