@@ -1,34 +1,32 @@
-import { Box, Button, Card, Grid, Group, Select, Title } from "@mantine/core";
+import { Box, Button, Card, Grid, Group, Title } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import dayjs from "dayjs";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import SingleDateInput from "../../../components/SingleDateInput";
+import Dropdown from "../../../components/Dropdown";
+import SearchableSelect from "../../../components/SearchableSelect";
 import ToastNotification from "../../../components/ToastNotification";
 import { URL } from "../../../api/serverUrls";
+import { apiCallProtected } from "../../../api/axios";
+import { getAPICall } from "../../../service/getApiCall";
 import { postAPICall } from "../../../service/postApiCall";
+import { API_HEADER } from "../../../store/storeKeys";
 
 type KbReportFormValues = {
   date_from: Date | null;
   date_to: Date | null;
-  service: string | null;
+  service_id: string | null;
+  salesperson: string | null;
+  party_code: string | null;
 };
 
-const SERVICE_OPTIONS = [
-  { value: "AIR", label: "AIR" },
-  { value: "FCL", label: "FCL" },
-  { value: "LCL", label: "LCL" },
-];
-
-function toApiService(service: string | null): string {
-  if (!service) return "";
-  const map: Record<string, string> = {
-    AIR: "Air",
-    FCL: "FCL",
-    LCL: "LCL",
-  };
-  return map[service] || service;
-}
+type ServiceMasterItem = {
+  id?: number;
+  service_code?: string;
+  service_name?: string;
+};
 
 function downloadBlob(blob: Blob, fileName: string) {
   const url = window.URL.createObjectURL(blob);
@@ -49,9 +47,57 @@ export default function KbReport() {
     initialValues: {
       date_from: dayjs().startOf("month").toDate(),
       date_to: dayjs().endOf("month").toDate(),
-      service: null,
+      service_id: null,
+      salesperson: null,
+      party_code: null,
     },
   });
+  const [partyDisplayName, setPartyDisplayName] = useState<string | null>(
+    null,
+  );
+
+  const { data: servicesData = [], isLoading: servicesLoading } = useQuery({
+    queryKey: ["kb-report-services"],
+    queryFn: async () => {
+      const response = await getAPICall(URL.serviceMaster, API_HEADER);
+      return Array.isArray(response) ? (response as ServiceMasterItem[]) : [];
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const serviceOptions = useMemo(
+    () =>
+      servicesData
+        .filter((item) => item?.id != null)
+        .map((item) => ({
+          value: String(item.id),
+          label: [item.service_code, item.service_name]
+            .filter(Boolean)
+            .join(" - "),
+        })),
+    [servicesData],
+  );
+
+  const { data: salespersonsData = [], isLoading: salespersonsLoading } =
+    useQuery({
+      queryKey: ["kb-report-salespersons"],
+      queryFn: async () => {
+        const response = await apiCallProtected.post(URL.salespersons, {});
+        const data = response as { data?: { sales_person?: string }[] };
+        return Array.isArray(data?.data) ? data.data : [];
+      },
+      staleTime: 5 * 60 * 1000,
+    });
+
+  const salespersonOptions = useMemo(() => {
+    const names = salespersonsData
+      .map((item) => (item?.sales_person || "").trim())
+      .filter(Boolean);
+    return Array.from(new Set(names)).map((name) => ({
+      value: name,
+      label: name,
+    }));
+  }, [salespersonsData]);
 
   const handleDownload = async () => {
     const filters: Record<string, string> = {};
@@ -74,8 +120,13 @@ export default function KbReport() {
       return;
     }
 
-    const service = toApiService(form.values.service);
-    if (service) filters.service = service;
+    if (form.values.service_id) filters.service_id = form.values.service_id;
+    if (form.values.salesperson?.trim()) {
+      filters.salesperson = form.values.salesperson.trim();
+    }
+    if (form.values.party_code?.trim()) {
+      filters.party_code = form.values.party_code.trim();
+    }
 
     const body = {
       report_type: "kb_report",
@@ -173,14 +224,51 @@ export default function KbReport() {
             />
           </Grid.Col>
           <Grid.Col span={{ base: 12, md: 3 }}>
-            <Select
+            <Dropdown
               label="Service"
-              placeholder="Select service"
-              data={SERVICE_OPTIONS}
-              value={form.values.service}
-              onChange={(v) => form.setFieldValue("service", v)}
+              placeholder={servicesLoading ? "Loading..." : "Select service"}
+              data={serviceOptions}
+              value={form.values.service_id}
+              onChange={(v) => form.setFieldValue("service_id", v)}
               clearable
               searchable
+              disabled={servicesLoading}
+              dropdownZIndex={10}
+            />
+          </Grid.Col>
+          <Grid.Col span={{ base: 12, md: 3 }}>
+            <Dropdown
+              label="Salesperson"
+              placeholder={
+                salespersonsLoading ? "Loading..." : "Select salesperson"
+              }
+              data={salespersonOptions}
+              value={form.values.salesperson}
+              onChange={(v) => form.setFieldValue("salesperson", v)}
+              clearable
+              searchable
+              disabled={salespersonsLoading}
+              dropdownZIndex={10}
+            />
+          </Grid.Col>
+          <Grid.Col span={{ base: 12, md: 3 }}>
+            <SearchableSelect
+              size="sm"
+              label="Party Name"
+              dropdownZIndex={10}
+              apiEndpoint={URL.customer}
+              placeholder="Type customer name"
+              searchFields={["customer_code", "customer_name"]}
+              displayFormat={(item: Record<string, unknown>) => ({
+                value: String(item.customer_code ?? ""),
+                label: String(item.customer_name ?? item.customer_code ?? ""),
+              })}
+              value={form.values.party_code}
+              displayValue={partyDisplayName}
+              onChange={(value, selectedData) => {
+                form.setFieldValue("party_code", value || null);
+                setPartyDisplayName(value ? selectedData?.label ?? null : null);
+              }}
             />
           </Grid.Col>
         </Grid>
