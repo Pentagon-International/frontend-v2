@@ -3982,6 +3982,12 @@ export default function SupplierInvoiceCreate({
       non_taxable_amount: formatAmountToTwoDecimals(
         values.non_taxable_amount ?? 0,
       ),
+      // New payload key only — does not affect Inv_crn_amount / approved / UI.
+      // currency_amount = (taxable + non-taxable) × ROE, always 2 decimal places.
+      currency_amount: formatAmountToTwoDecimals(
+        ((values.taxable_amount ?? 0) + (values.non_taxable_amount ?? 0)) *
+          (parseRoeForPayload(values.roe) ?? 1),
+      ),
       // DecimalFields: Overseas CRJ / cleared header GST → null (not 0).
       cgst_amount:
         isOverseasCrjDaybook || values.cgst_amount == null
