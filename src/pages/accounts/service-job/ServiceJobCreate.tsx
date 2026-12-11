@@ -670,6 +670,8 @@ function ServiceJobChargesSection({
   readOnly = false,
   showCreateInvoice = false,
   onCreateInvoice,
+  showCreateCreditNote = false,
+  onCreateCreditNote,
   showCreateSupplierInvoice = false,
   onCreateSupplierInvoice,
   onCreateSupplierInvoiceRcm,
@@ -682,6 +684,8 @@ function ServiceJobChargesSection({
   readOnly?: boolean;
   showCreateInvoice?: boolean;
   onCreateInvoice?: () => void;
+  showCreateCreditNote?: boolean;
+  onCreateCreditNote?: () => void;
   showCreateSupplierInvoice?: boolean;
   onCreateSupplierInvoice?: () => void;
   onCreateSupplierInvoiceRcm?: () => void;
@@ -848,6 +852,16 @@ function ServiceJobChargesSection({
               onClick={onCreateSupplierInvoiceRcm}
             >
               Create Supplier (RCM)
+            </Button>
+          )}
+          {showCreateCreditNote && onCreateCreditNote && (
+            <Button
+              variant="outline"
+              color="#105476"
+              leftSection={<IconFileInvoice size={16} />}
+              onClick={onCreateCreditNote}
+            >
+              Create Credit Note
             </Button>
           )}
           {showCreateInvoice && onCreateInvoice && (
@@ -2242,6 +2256,27 @@ export default function ServiceJobCreate() {
     });
   }, [editPath, housingDetailForInvoice, jobData, navigate, transportMode]);
 
+  const handleCreateCreditNote = useCallback(() => {
+    const collectCharges = (
+      (housingDetailForInvoice.charges as Array<{ pp_cc?: string }>) ?? []
+    ).filter((c) => String(c.pp_cc ?? "").trim() === "Collect");
+    navigate("/service-job/credit-note", {
+      state: {
+        serviceType: getInvoiceServiceType(transportMode),
+        hawbDetails: [{ ...housingDetailForInvoice, charges: collectCharges }],
+        housingDetails: [
+          { ...housingDetailForInvoice, charges: collectCharges },
+        ],
+        is_agent: false,
+        billToFrom: "consignee",
+        fromJobLevel: true,
+        returnTo: editPath,
+        returnToState: { job: jobData },
+        ...(jobData && { job: jobData }),
+      },
+    });
+  }, [editPath, housingDetailForInvoice, jobData, navigate, transportMode]);
+
   const handleCreateAgentInvoice = useCallback(() => {
     const agentCode = String(form.values.origin_agent ?? "").trim();
     const agentName = String(form.values.agent_name ?? "").trim();
@@ -3311,6 +3346,10 @@ export default function ServiceJobCreate() {
             readOnly={isReadOnly}
             showCreateInvoice={isEditMode && jobData?.id != null && !isReadOnly}
             onCreateInvoice={handleCreateInvoice}
+            showCreateCreditNote={
+              isEditMode && jobData?.id != null && !isReadOnly
+            }
+            onCreateCreditNote={handleCreateCreditNote}
             showCreateSupplierInvoice={
               isEditMode && jobData?.id != null && !isReadOnly
             }
