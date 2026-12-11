@@ -191,17 +191,29 @@ const toCanDisplayValue = (value: unknown): string => {
   return text;
 };
 
-/** Total packages only, e.g. "1800 Package" (no per-type breakdown). */
+/** Total packages, e.g. "1800 Carton" when all rows share one package type, else "1800 Packages". */
 const formatCanPackagesTotal = (cargoDetails: unknown[]): string => {
+  const types = new Set<string>();
   const total = cargoDetails.reduce((sum: number, row) => {
-    const qtyRaw = parseFloat(
-      String((row as Record<string, unknown>)?.no_of_packages ?? ""),
-    );
-    return sum + (Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 0);
+    const record = (row ?? {}) as Record<string, unknown>;
+    const qtyRaw = parseFloat(String(record.no_of_packages ?? ""));
+    if (!Number.isFinite(qtyRaw) || qtyRaw <= 0) return sum;
+    const typeName =
+      pickCanField(record.package_type_name) ||
+      formatPackageTypeNameForBol(
+        String(record.package_type_code ?? record.package_type ?? ""),
+      );
+    if (typeName) types.add(typeName);
+    return sum + qtyRaw;
   }, 0);
   if (total <= 0) return "";
-  const qtyDisplay = Number.isInteger(total) ? String(total) : String(total);
-  return `${qtyDisplay} ${qtyDisplay > 1 ? "Packages" : "Package"}`;
+  const typeLabel =
+    types.size === 1
+      ? Array.from(types)[0]
+      : total > 1
+        ? "Packages"
+        : "Package";
+  return `${total} ${typeLabel}`;
 };
 
 /** e.g. "10 Carton" from qty + package type for a single cargo/container row */
@@ -1787,7 +1799,7 @@ export const generateCargoArrivalNoticePDF = (
     const cargoHeaders = [
       "Commodity",
       "No of Pkgs",
-      "Char. Weight (Kgs)",
+      isFclOrLcl ? "Char. Weight (Cbm)" : "Char. Weight (Kgs)",
       "Gr.Wt (Kgs)",
     ];
     const cargoTableX = margin + boxPadding;
