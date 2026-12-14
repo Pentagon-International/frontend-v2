@@ -39,6 +39,7 @@ import {
   appendEditPageAuditPatch,
 } from "../../../utils/editPageAuditInfo";
 import { getServerErrorMessage } from "../../../utils/apiErrorMessage";
+import { allowSupplierInvoicePaymentPost } from "../../../utils/supplierInvoicePayReceiptCheck";
 import {
   clickableAdjustmentDocumentNoStyles,
   useGlobalSearchDocumentNavigation,
@@ -2601,6 +2602,11 @@ export default function OverseasPaymentCreate({
       });
       return;
     }
+    const canPostReceipt = await allowSupplierInvoicePaymentPost({
+      source: "payment",
+      documentNos: (form.values.adjustments ?? []).map((row) => row.document_no),
+    });
+    if (!canPostReceipt) return;
     setIsPosting(true);
     try {
       const payload = buildPaymentPayload(form.values, { status: "POSTED" });
@@ -3876,6 +3882,7 @@ export default function OverseasPaymentCreate({
               <Table.Tr>
                 <Table.Th style={{ width: 40 }}></Table.Th>
                 <Table.Th>Document Number</Table.Th>
+                <Table.Th>Inv/Crn No</Table.Th>
                 <Table.Th>Document Doc Type</Table.Th>
                 <Table.Th>Document Date</Table.Th>
                 <Table.Th>Document Amount</Table.Th>
@@ -3909,6 +3916,9 @@ export default function OverseasPaymentCreate({
                   ) : (
                     <Text component="span">{inv.document_no ?? "—"}</Text>
                   )}
+                </Table.Td>
+                <Table.Td>
+                  {(inv.inv_crn_no ?? "").toString().trim() || "—"}
                 </Table.Td>
                 <Table.Td>
                   {(

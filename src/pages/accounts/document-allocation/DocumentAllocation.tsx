@@ -56,6 +56,7 @@ import {
   stashOpenedDocumentState,
 } from "../../../utils/openAllocationDocumentTab";
 import { getServerErrorMessage } from "../../../utils/apiErrorMessage";
+import { allowSupplierInvoicePaymentPost } from "../../../utils/supplierInvoicePayReceiptCheck";
 
 type CoaItem = {
   id?: number;
@@ -76,6 +77,7 @@ type DocumentAllocationRow = {
   /** Primary key of the source document (invoice / supplier invoice). */
   doc_id?: number | string | null;
   document_no?: string | null;
+  inv_crn_no?: string | null;
   document_date?: string | null;
   obj_sno?: string | number | null;
   account_code?: string | null;
@@ -1331,6 +1333,18 @@ export default function DocumentAllocation() {
       return;
     }
 
+    const canPostReceipt = await allowSupplierInvoicePaymentPost({
+      source: "document_allocation",
+      documentNos: rows.map((row) => row.document_no),
+      lines: rows.map((row) => ({
+        document_no: row.document_no,
+        document_type: row.document_type,
+        day_book_document_type: row.day_book_document_type,
+        day_book_type: row.day_book_type,
+      })),
+    });
+    if (!canPostReceipt) return;
+
     setIsPosting(true);
     try {
       const allocationDate =
@@ -1722,6 +1736,7 @@ export default function DocumentAllocation() {
             <Table.Th>Daybook code</Table.Th>
             <Table.Th>Document Type</Table.Th>
             <Table.Th>Document Number</Table.Th>
+            <Table.Th>Inv/Crn No</Table.Th>
             <Table.Th>Document Date</Table.Th>
             <Table.Th>Currency</Table.Th>
             <Table.Th>ROE</Table.Th>
@@ -1764,6 +1779,9 @@ export default function DocumentAllocation() {
                 ) : (
                   <Text component="span">{row.document_no ?? "—"}</Text>
                 )}
+              </Table.Td>
+              <Table.Td>
+                {(row.inv_crn_no ?? "").toString().trim() || "—"}
               </Table.Td>
               <Table.Td>
                 {formatDocumentDateDisplay(row.document_date, dateFormat)}

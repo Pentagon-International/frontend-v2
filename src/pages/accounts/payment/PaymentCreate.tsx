@@ -87,6 +87,7 @@ import {
   appendEditPageAuditPatch,
 } from "../../../utils/editPageAuditInfo";
 import { getServerErrorMessage } from "../../../utils/apiErrorMessage";
+import { allowSupplierInvoicePaymentPost } from "../../../utils/supplierInvoicePayReceiptCheck";
 import {
   clickableAdjustmentDocumentNoStyles,
   useGlobalSearchDocumentNavigation,
@@ -2772,6 +2773,11 @@ export default function PaymentCreate({
       });
       return;
     }
+    const canPostReceipt = await allowSupplierInvoicePaymentPost({
+      source: "payment",
+      documentNos: (form.values.adjustments ?? []).map((row) => row.document_no),
+    });
+    if (!canPostReceipt) return;
     setIsPosting(true);
     try {
       const payload = buildPaymentPayload(form.values, { status: "POSTED" });

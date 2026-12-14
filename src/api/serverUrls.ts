@@ -191,6 +191,7 @@ export const URL = {
   chequeClearanceBulkUpdate: "cheque-clearance/bulk-update/",
   payment: "payment/",
   paymentBulkApprovalStatus: "payment/bulk-approval-status/",
+  supplierInvoicePayPrecheck: "payment/supplier-invoice-pay-precheck/",
   reversePaymentFilter: "filter/reverse-payment/",
   reversePayment: "reverse-payment/",
   supplierInvoiceFilter: "filter/supplier-invoice/",
