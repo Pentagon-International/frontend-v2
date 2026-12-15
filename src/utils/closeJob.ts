@@ -70,19 +70,32 @@ export async function closeJob(id: number): Promise<void> {
   await updateJobStatus(id, "CLOSED", "Failed to close job");
 }
 
-export async function reopenJob(id: number): Promise<void> {
-  await updateJobStatus(id, "ACTIVE", "Failed to reopen job");
+export async function reopenJob(id: number, remark: string): Promise<void> {
+  const reason = remark.trim();
+  if (!reason) {
+    throw new Error("Reason for Reopen is required");
+  }
+  await updateJobStatus(id, "ACTIVE", "Failed to reopen job", reason);
 }
 
 async function updateJobStatus(
   id: number,
   status: "CLOSED" | "ACTIVE",
   fallback: string,
+  reopenRemark?: string,
 ): Promise<void> {
+  const payload: {
+    id: number;
+    status: "CLOSED" | "ACTIVE";
+    reopen_remark?: string;
+  } = { id, status };
+  if (status === "ACTIVE" && reopenRemark) {
+    payload.reopen_remark = reopenRemark;
+  }
   try {
     const response = (await apiCallProtected.patch(
       `${URL.importJob}${id}/`,
-      { id, status },
+      payload,
       API_HEADER,
     )) as { status?: boolean; message?: string };
 

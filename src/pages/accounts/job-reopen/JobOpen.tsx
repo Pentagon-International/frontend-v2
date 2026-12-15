@@ -10,6 +10,7 @@ import {
   Modal,
   Grid,
   TextInput,
+  Textarea,
   MantineProvider,
   Select,
   Tooltip,
@@ -242,6 +243,7 @@ function JobOpen() {
   const [reopenConfirmRow, setReopenConfirmRow] = useState<ImportJobData | null>(
     null
   );
+  const [reopenReason, setReopenReason] = useState("");
   const dateFormat = useDateFormat();
   const formatFilterDateLabel = useCallback(
     (iso: string) => {
@@ -526,13 +528,28 @@ function JobOpen() {
     }
   }, [location.state?.refreshData, queryClient, refetchJobReopen]);
 
+  const closeReopenModal = () => {
+    if (isReopening) return;
+    setReopenConfirmRow(null);
+    setReopenReason("");
+  };
+
   const handleConfirmReopen = async () => {
     if (!reopenConfirmRow) return;
+    const reason = reopenReason.trim();
+    if (!reason) {
+      ToastNotification({
+        type: "error",
+        message: "Reason for Reopen is required",
+      });
+      return;
+    }
     const rowToReopen = reopenConfirmRow;
     setIsReopening(true);
     try {
-      await reopenJob(rowToReopen.id);
+      await reopenJob(rowToReopen.id, reason);
       setReopenConfirmRow(null);
+      setReopenReason("");
       ToastNotification({
         type: "success",
         message: "Job reopened successfully",
@@ -1335,7 +1352,10 @@ function JobOpen() {
                               <ERPListJobActionMenu
                                 status={row.status}
                                 variant="reopen-page"
-                                onReopenJob={() => setReopenConfirmRow(row)}
+                                onReopenJob={() => {
+                                  setReopenReason("");
+                                  setReopenConfirmRow(row);
+                                }}
                               />
                             </td>
                           </tr>
@@ -1351,7 +1371,7 @@ function JobOpen() {
 
         <Modal
           opened={!!reopenConfirmRow}
-          onClose={() => !isReopening && setReopenConfirmRow(null)}
+          onClose={closeReopenModal}
           title={
             <Text fw={600} size="md" style={{ fontFamily: theme.fontSans }}>
               Reopen job
@@ -1367,15 +1387,35 @@ function JobOpen() {
           <Text size="sm" c="dimmed" mb="md" style={{ fontFamily: theme.fontSans }}>
             Are you sure you want to reopen this job?
           </Text>
+          <Textarea
+            label="Reason for Reopen"
+            placeholder="Enter reason for reopen"
+            required
+            minRows={3}
+            autosize
+            mb="md"
+            value={reopenReason}
+            onChange={(e) => setReopenReason(e.currentTarget.value)}
+            disabled={isReopening}
+            styles={{
+              label: { fontFamily: theme.fontSans },
+              input: { fontFamily: theme.fontSans },
+            }}
+          />
           <Group justify="flex-end" gap="xs">
             <Button
               variant="subtle"
-              onClick={() => setReopenConfirmRow(null)}
+              onClick={closeReopenModal}
               disabled={isReopening}
             >
               No
             </Button>
-            <Button color="blue" onClick={handleConfirmReopen} loading={isReopening}>
+            <Button
+              color="blue"
+              onClick={handleConfirmReopen}
+              loading={isReopening}
+              disabled={!reopenReason.trim()}
+            >
               Yes, reopen
             </Button>
           </Group>
