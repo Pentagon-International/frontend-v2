@@ -67,7 +67,7 @@ type ChartOfAccountsFilters = {
 
 const glHeadOptions = [
   { value: "ASSETS", label: "ASSETS" },
-  { value: "LIABILITY", label: "LIABILITY" },
+  { value: "LIABILITIES", label: "LIABILITIES" },
   { value: "INCOME", label: "INCOME" },
   { value: "EXPENDITURE", label: "EXPENDITURE" },
 ];
