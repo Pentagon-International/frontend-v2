@@ -38,8 +38,10 @@ import {
   isVendorInvoiceAlreadyCreated,
   getVendorInvoiceOverrideFieldErrors,
   hasVendorInvoiceOverrideFieldErrors,
+  getVendorInvoiceDrCrDefaultsByType,
   mapCandidateChargesToOverrideCharges,
   normalizeVendorInvoiceDrCr,
+  normalizeVendorInvoiceType,
   isVendorInvoiceAbortError,
   pollVendorInvoiceRecord,
   startVendorInvoiceCreation,
@@ -222,6 +224,12 @@ const DR_CR_OPTIONS = [
   { value: "CR", label: "CR" },
 ];
 
+/** Same INV/CRN options as Supplier Invoice Type. */
+const TYPE_OPTIONS = [
+  { value: "INV", label: "INV" },
+  { value: "CRN", label: "CRN" },
+];
+
 const STATUS_OPTIONS = [{ value: "UNPOSTED", label: "UNPOSTED" }];
 
 const fieldStyles = {
@@ -276,7 +284,11 @@ function ExtractedPayloadBreakdown({
   shipmentEditable?: boolean;
   onShipmentNoChange?: (value: string) => void;
   override: VendorInvoiceOverrideDraft;
-  onOverrideChange: (next: VendorInvoiceOverrideDraft) => void;
+  onOverrideChange: (
+    next:
+      | VendorInvoiceOverrideDraft
+      | ((prev: VendorInvoiceOverrideDraft) => VendorInvoiceOverrideDraft),
+  ) => void;
   readOnly?: boolean;
   fieldErrors: VendorInvoiceFieldErrors;
   clearHeaderError: (key: string) => void;
@@ -343,19 +355,39 @@ function ExtractedPayloadBreakdown({
   }, [tabs, tab]);
 
   const patchOverride = (patch: Partial<VendorInvoiceOverrideDraft>) => {
-    onOverrideChange({ ...override, ...patch });
+    // Functional update so parallel patches cannot wipe Type / Dr_Cr.
+    onOverrideChange((prev) => ({ ...prev, ...patch }));
+  };
+
+  const applyInvoiceType = (raw: string | null) => {
+    // Dropdown may emit null on blur/clear — never treat that as INV.
+    if (!raw) return;
+    const nextType = normalizeVendorInvoiceType(raw);
+    onOverrideChange((prev) => {
+      if (nextType === (prev.type || "INV")) return prev;
+      const defaults = getVendorInvoiceDrCrDefaultsByType(nextType);
+      return {
+        ...prev,
+        type: nextType,
+        Dr_Cr: defaults.header,
+        charges_data: prev.charges_data.map((row) => ({
+          ...row,
+          Dr_Cr: defaults.charge,
+        })),
+      };
+    });
   };
 
   const patchCharge = (
     index: number,
     patch: Partial<VendorInvoiceOverrideDraft["charges_data"][number]>,
   ) => {
-    onOverrideChange({
-      ...override,
-      charges_data: override.charges_data.map((row, i) =>
+    onOverrideChange((prev) => ({
+      ...prev,
+      charges_data: prev.charges_data.map((row, i) =>
         i === index ? { ...row, ...patch } : row,
       ),
-    });
+    }));
   };
 
   const [daybookLookupRequested, setDaybookLookupRequested] = useState(false);
@@ -400,8 +432,10 @@ function ExtractedPayloadBreakdown({
     if (!id || String(override.day_book_name ?? "").trim()) return;
     const match = daybookOptions.find((option) => option.value === id);
     if (!match?.label) return;
-    onOverrideChange({ ...override, day_book_name: match.label });
-  }, [daybookOptions, override, onOverrideChange]);
+    patchOverride({ day_book_name: match.label });
+    // Functional patchOverride keeps Type/CRN even if this effect is stale.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [daybookOptions, override.day_book_id, override.day_book_name]);
 
   const isOverseasDaybook = isOverseasCrjDaybook(override.day_book_name);
   const vendorApiEndpoint = isOverseasDaybook ? URL.agent : URL.supplierByType;
@@ -449,17 +483,9 @@ function ExtractedPayloadBreakdown({
                 {override.status || extracted.status}
               </Badge>
             )}
-            {(override.Dr_Cr || extracted.Dr_Cr) && (
-              <Badge
-                color={
-                  (override.Dr_Cr || extracted.Dr_Cr) === "CR" ||
-                  (override.Dr_Cr || extracted.Dr_Cr) === "Cr"
-                    ? "green"
-                    : "red"
-                }
-                variant="outline"
-              >
-                {override.Dr_Cr || extracted.Dr_Cr}
+            {(override.type || extracted.type) && (
+              <Badge color="#105476" variant="outline">
+                {override.type || extracted.type}
               </Badge>
             )}
             {record.status && (
@@ -813,26 +839,6 @@ function ExtractedPayloadBreakdown({
                       disabled={readOnly}
                       dropdownZIndex={400}
                     />
-                    <Dropdown
-                      label="Dr/Cr"
-                      placeholder="Dr/Cr"
-                      data={DR_CR_OPTIONS}
-                      value={override.Dr_Cr || null}
-                      error={fieldErrors.header.Dr_Cr}
-                      onChange={(value) => {
-                        clearHeaderError("Dr_Cr");
-                        const next = normalizeVendorInvoiceDrCr(value);
-                        patchOverride({
-                          Dr_Cr: next,
-                          charges_data: override.charges_data.map((row) =>
-                            row.Dr_Cr ? row : { ...row, Dr_Cr: next },
-                          ),
-                        });
-                      }}
-                      withAsterisk
-                      disabled={readOnly}
-                      dropdownZIndex={400}
-                    />
                     <TextInput
                       label="Vendor GST No."
                       placeholder="Vendor / supplier GSTIN"
@@ -848,13 +854,24 @@ function ExtractedPayloadBreakdown({
 
                 <PreviewSection
                   title="Extracted reference"
-                  hint="Read-only values from the document. They are not sent in the override."
+                  hint="PRQ/Job/Master are read-only. Type (INV/CRN) can be changed — header & charge Dr/Cr follow Supplier Invoice rules."
                 >
                   <SimpleGrid cols={{ base: 2, sm: 3, md: 4 }} spacing="md">
                     <FieldKV label="PRQ Reference No." value={extracted.prq_reference_no} mono />
                     <FieldKV label="Job No." value={extracted.job_no} />
                     <FieldKV label="Master No." value={extracted.master_bl} />
-                    <FieldKV label="Type" value={extracted.type} />
+                    <Dropdown
+                      label="Type"
+                      placeholder="Type"
+                      data={TYPE_OPTIONS}
+                      value={override.type || "INV"}
+                      onChange={applyInvoiceType}
+                      styles={fieldStyles}
+                      disabled={readOnly}
+                      allowDeselect={false}
+                      clearable={false}
+                      dropdownZIndex={400}
+                    />
                   </SimpleGrid>
                 </PreviewSection>
 
@@ -1781,7 +1798,21 @@ export function VendorInvoiceAutomationModal({
               }
               onShipmentNoChange={setActiveShipmentNo}
               override={override}
-              onOverrideChange={setOverride}
+              onOverrideChange={(next) =>
+                setOverride((prev) => {
+                  if (!prev) {
+                    return typeof next === "function"
+                      ? next(
+                          buildVendorInvoiceOverrideDraft(
+                            extracted,
+                            activeShipmentNo,
+                          ),
+                        )
+                      : next;
+                  }
+                  return typeof next === "function" ? next(prev) : next;
+                })
+              }
               readOnly={invoiceAlreadyCreated}
               fieldErrors={fieldErrors}
               clearHeaderError={clearHeaderError}

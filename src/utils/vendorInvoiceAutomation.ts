@@ -277,6 +277,8 @@ export interface VendorInvoiceOverrideDraft {
   status: string;
   agent_id: string;
   agent_name: string;
+  /** INV | CRN — same as Supplier Invoice type; drives header/charge Dr_Cr defaults. */
+  type: "INV" | "CRN";
   Dr_Cr: string;
   customer_gst_no: string;
   location_gst_no: string;
@@ -550,6 +552,8 @@ export interface VendorInvoiceStartPayload {
   status: string;
   agent_id: number;
   agent_name: string;
+  /** INV | CRN — same as Supplier Invoice type. */
+  type: "INV" | "CRN";
   Dr_Cr: string;
   customer_gst_no: string;
   location_gst_no: string;
@@ -609,6 +613,22 @@ export function isJobVendorInvoiceContext(
 
 function normalizeSupplierMatchKey(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/** Normalize Supplier Invoice type (INV/CRN). */
+export function normalizeVendorInvoiceType(value: unknown): "INV" | "CRN" {
+  const raw = textValue(value).toUpperCase();
+  if (raw === "CRN" || raw === "CREDIT NOTE" || raw === "CREDIT_NOTE") return "CRN";
+  return "INV";
+}
+
+/** Same Dr/Cr defaults as SupplierInvoiceCreate.getDrCrDefaultsByType. */
+export function getVendorInvoiceDrCrDefaultsByType(
+  type: "INV" | "CRN",
+): { header: string; charge: string } {
+  return type === "CRN"
+    ? { header: "DR", charge: "CR" }
+    : { header: "CR", charge: "DR" };
 }
 
 /** INV header Cr → charge Dr; CRN header Dr → charge Cr (SI defaults). */
@@ -713,7 +733,15 @@ export function buildVendorInvoiceOverrideDraft(
   shipmentNo: string,
 ): VendorInvoiceOverrideDraft {
   const headerShipment = shipmentNo.trim();
-  const headerDrCr = normalizeVendorInvoiceDrCr(extracted?.Dr_Cr);
+  // Type drives header/charge Dr_Cr (SI parity). Prefer extracted type; else infer from header Dr_Cr.
+  const extractedType = textValue(extracted?.type);
+  const invoiceType: "INV" | "CRN" = extractedType
+    ? normalizeVendorInvoiceType(extractedType)
+    : normalizeVendorInvoiceDrCr(extracted?.Dr_Cr) === "DR"
+      ? "CRN"
+      : "INV";
+  const defaults = getVendorInvoiceDrCrDefaultsByType(invoiceType);
+  const headerDrCr = defaults.header;
   const sourceCharges = Array.isArray(extracted?.charges_data)
     ? extracted.charges_data
     : [];
@@ -734,7 +762,9 @@ export function buildVendorInvoiceOverrideDraft(
           roe: toAmountString(row.roe, "1.00"),
           amount: toAmountString(row.amount),
           amount_in_local: toAmountString(row.amount_in_local),
-          Dr_Cr: normalizeVendorInvoiceDrCr(row.Dr_Cr) || headerDrCr,
+          Dr_Cr:
+            normalizeVendorInvoiceDrCr(row.Dr_Cr) ||
+            defaultChargeDrCrFromHeader(headerDrCr),
           narration: textValue(row.narration) || textValue(row.charge_name),
           tax_code: textValue(row.tax_code) || textValue(row.hsn_sac_code),
         }))
@@ -757,6 +787,7 @@ export function buildVendorInvoiceOverrideDraft(
     agent_id: idString(extracted?.agent_id),
     // Unresolved master id → leave the name blank so the user picks the vendor.
     agent_name: idString(extracted?.agent_id) ? textValue(extracted?.agent_name) : "",
+    type: invoiceType,
     Dr_Cr: headerDrCr,
     customer_gst_no: textValue(extracted?.customer_gst_no),
     location_gst_no: textValue(extracted?.location_gst_no),
@@ -907,6 +938,7 @@ export function getVendorInvoiceOverrideFieldErrors(
   if (!hasPositiveId(draft.agent_id) || !textValue(draft.agent_name)) {
     header.agent_id = "Vendor/Supplier is required";
   }
+  if (!draft.type) header.type = "Type is required";
   if (!normalizeVendorInvoiceDrCr(draft.Dr_Cr)) header.Dr_Cr = "Dr/Cr is required";
   if (!draft.charges_data.length) {
     header.charges_data = indirect
@@ -983,7 +1015,15 @@ export function buildVendorInvoiceStartPayload(
   if (!textValue(draft.Inv_crn_amount)) throw new Error("Inv / CRN amount is required.");
   if (!textValue(draft.status)) throw new Error("Status is required.");
   if (!textValue(draft.agent_name)) throw new Error("Vendor/Supplier is required.");
-  const headerDrCr = normalizeVendorInvoiceDrCr(draft.Dr_Cr);
+  // Prefer explicit draft.type; if missing, infer from header Dr_Cr (CRN→DR, INV→CR).
+  const invoiceType: "INV" | "CRN" = textValue(draft.type)
+    ? normalizeVendorInvoiceType(draft.type)
+    : normalizeVendorInvoiceDrCr(draft.Dr_Cr) === "DR"
+      ? "CRN"
+      : "INV";
+  const typeDefaults = getVendorInvoiceDrCrDefaultsByType(invoiceType);
+  const headerDrCr =
+    normalizeVendorInvoiceDrCr(draft.Dr_Cr) || typeDefaults.header;
   if (!headerDrCr) throw new Error("Dr/Cr is required.");
   if (!draft.charges_data.length) {
     throw new Error(
@@ -1018,6 +1058,7 @@ export function buildVendorInvoiceStartPayload(
     status: textValue(draft.status),
     agent_id: positiveId(draft.agent_id, "Vendor/Supplier"),
     agent_name: textValue(draft.agent_name),
+    type: invoiceType,
     Dr_Cr: headerDrCr,
     customer_gst_no: textValue(draft.customer_gst_no),
     // Location GST is PRQ-only — keep blank for vendor invoice automation.
