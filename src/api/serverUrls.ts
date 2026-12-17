@@ -247,6 +247,8 @@ export const URL = {
     outstandingSummary: "local-outstanding/salesman-summary/",
     customerOutstandingVsOverdue:
       "local-outstanding/customer-outstanding-vs-overdue/",
+    customerOutstandingVsOverdueDocuments:
+      "local-outstanding/customer-outstanding-vs-overdue/documents/",
     callEntry: "call-entry/",
     /** Overview KPIs, rep roll-up, activity log, hourly heatmap (POST body: company, date_from, date_to). */
     callEntryDashboardData: "call-entry/data/",

@@ -5,6 +5,7 @@ import {
   Box,
   Button,
   Drawer,
+  Flex,
   Group,
   Loader,
   LoadingOverlay,
@@ -20,18 +21,24 @@ import {
 } from "@mantine/core";
 import { IconChevronLeft, IconChevronRight, IconSend, IconX } from "@tabler/icons-react";
 import { useMediaQuery } from "@mantine/hooks";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { ERPListToolbar } from "../../../components";
 import useAuthStore from "../../../store/authStore";
 import { useListFilterStore } from "../../../store/listFilterStore";
 import { usePipelineReportCurrencyStore } from "../../../store/pipelineReportCurrencyStore";
 import { DashboardChartSearch } from "../../../components/DashboardChartSearch";
 import { useDashboardChartSearch } from "../../../hooks/useDashboardChartSearch";
+import { URL } from "../../../api/serverUrls";
+import { ToastNotification } from "../../../components";
 import {
+  getCustomerOutstandingDocuments,
   getCustomerOutstandingVsOverdueData,
+  type CustomerOutstandingDocumentItem,
+  type CustomerOutstandingDocumentsResponse,
   type CustomerOutstandingVsOverdueItem,
   type CustomerOutstandingVsOverdueResponse,
 } from "../../../service/dashboard.service";
+import { openFinanceDocument } from "../../accounts/invoices/financeDocumentNavigation";
 import PipelineReportCurrencySelect from "../PipelineReport/PipelineReportCurrencySelect";
 import { CustomerOutstandingSendEmailModal } from "./CustomerOutstandingSendEmailModal";
 import {
@@ -54,7 +61,40 @@ const ERP_FONT_SANS = "'Geist', sans-serif";
 const PAGE_SIZE = 30;
 const TABLE_SCROLL_MAX_HEIGHT = "min(68vh, 720px)";
 
-type DrawerDetailMode = { type: "salesperson"; salespersonName: string };
+type DrawerDetailMode =
+  | { type: "salesperson"; salespersonName: string }
+  | {
+      type: "customer";
+      customerCode: string;
+      customerName: string;
+      bucket?:
+        | "overdue"
+        | "days_1_30"
+        | "days_31_60"
+        | "days_61_90"
+        | "days_90_180"
+        | "days_180_plus"
+        | null;
+      returnTo?: { type: "salesperson"; salespersonName: string };
+    };
+
+/** Summary header card → API payload key (sent as `true` when card is active). */
+type BucketFilterKey =
+  | "overdue"
+  | "days_1_30"
+  | "days_31_60"
+  | "days_61_90"
+  | "days_90_180"
+  | "days_180_plus";
+
+type DocsDrawerRestoreState = {
+  customerCode: string;
+  customerName: string;
+  bucket?: BucketFilterKey | null;
+  returnTo?: { type: "salesperson"; salespersonName: string };
+  drawerIndex?: number;
+  drawerTitle?: string;
+};
 
 type RouteState = {
   company?: string | null;
@@ -62,6 +102,11 @@ type RouteState = {
   salesman?: string | null;
   customer_name?: string | null;
   risk?: string | null;
+  listIndex?: number;
+  aggregateBySalespersonList?: boolean;
+  activeBucketFilter?: BucketFilterKey | null;
+  /** Re-open customer documents drawer after returning from a document view. */
+  restoreDocsDrawer?: DocsDrawerRestoreState | null;
 };
 
 const toNumber = (value: string | number | undefined | null): number => {
@@ -90,15 +135,6 @@ const BUCKET_TOP_COLORS = [
   "#DC2626",
   "#991B1B",
 ] as const;
-
-/** Summary header card → API payload key (sent as `true` when card is active). */
-type BucketFilterKey =
-  | "overdue"
-  | "days_1_30"
-  | "days_31_60"
-  | "days_61_90"
-  | "days_90_180"
-  | "days_180_plus";
 
 function summaryLabelToBucketFilterKey(label: string): BucketFilterKey | null {
   switch (label) {
@@ -243,6 +279,132 @@ const ostdTableValueNumericStyle = {
   fontVariantNumeric: "tabular-nums" as const,
 };
 
+const OSTD_DOCS_RETURN_TO = "/dashboard/customer-outstanding-vs-overdue";
+
+function outstandingDocHasNavTarget(doc: CustomerOutstandingDocumentItem): boolean {
+  const kind = (doc.kind || "").trim().toLowerCase();
+  if (kind === "invoice") return !!(doc.invoice_id || doc.reverse_invoice_id);
+  if (kind === "jv") return !!(doc.journal_voucher_id || doc.reverse_voucher_id);
+  if (kind === "supplier_invoice") {
+    return !!(doc.supplier_invoice_id || doc.reverse_supplier_invoice_id);
+  }
+  if (kind === "receipt") return !!doc.receipt_id;
+  if (kind === "payment") return !!doc.payment_id;
+  return false;
+}
+
+async function openOutstandingDocument(
+  navigate: NavigateFunction,
+  doc: CustomerOutstandingDocumentItem,
+  returnToState?: RouteState
+): Promise<void> {
+  const kind = (doc.kind || "").trim().toLowerCase();
+  const returnOpts = {
+    returnTo: OSTD_DOCS_RETURN_TO,
+    ...(returnToState ? { returnToState } : {}),
+  };
+
+  if (kind === "invoice") {
+    if (doc.invoice_id) {
+      navigate(`/invoice/view/${doc.invoice_id}`, {
+        state: { actionType: "view", ...returnOpts },
+      });
+      return;
+    }
+    if (doc.reverse_invoice_id) {
+      await openFinanceDocument(
+        navigate,
+        {
+          id: doc.reverse_invoice_id,
+          record_type: "reverse_invoice",
+          api_endpoint: URL.invoiceFilter,
+          filter_id_key: "id",
+          document_no: doc.document_no,
+        },
+        "view",
+        returnOpts
+      );
+      return;
+    }
+  }
+
+  if (kind === "jv") {
+    if (doc.journal_voucher_id) {
+      navigate(`/journal-voucher/view/${doc.journal_voucher_id}`, {
+        state: { actionType: "view", ...returnOpts },
+      });
+      return;
+    }
+    if (doc.reverse_voucher_id) {
+      navigate(`/journal-voucher-reversal/view/${doc.reverse_voucher_id}`, {
+        state: { actionType: "view", ...returnOpts },
+      });
+      return;
+    }
+  }
+
+  if (kind === "supplier_invoice") {
+    if (doc.supplier_invoice_id) {
+      navigate(`/supplier-invoice/view/${doc.supplier_invoice_id}`, {
+        state: { actionType: "view", ...returnOpts },
+      });
+      return;
+    }
+    if (doc.reverse_supplier_invoice_id) {
+      await openFinanceDocument(
+        navigate,
+        {
+          id: doc.reverse_supplier_invoice_id,
+          record_type: "reverse_supplier_invoice",
+          api_endpoint: URL.reverseSupplierInvoiceFilter,
+          filter_id_key: "id",
+          document_no: doc.document_no,
+        },
+        "view",
+        returnOpts
+      );
+      return;
+    }
+  }
+
+  if (kind === "receipt" && doc.receipt_id) {
+    await openFinanceDocument(
+      navigate,
+      {
+        id: doc.receipt_id,
+        record_type: "receipt",
+        api_endpoint: URL.receiptFilter,
+        filter_id_key: "id",
+        document_no: doc.document_no,
+      },
+      "view",
+      returnOpts
+    );
+    return;
+  }
+
+  if (kind === "payment" && doc.payment_id) {
+    await openFinanceDocument(
+      navigate,
+      {
+        id: doc.payment_id,
+        record_type: "payment",
+        api_endpoint: URL.paymentFilter,
+        filter_id_key: "id",
+        document_no: doc.document_no,
+      },
+      "view",
+      returnOpts
+    );
+    return;
+  }
+
+  ToastNotification({
+    type: "warning",
+    message: "Unable to open this document — missing document id.",
+  });
+}
+
 export default function CustomerOutstandingVsOverdueDashboard() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -284,9 +446,14 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   );
 
   /** When true, main table is salesperson-wise (`salesperson: true`); when false, customer-wise (`salesperson: false`). */
-  const [aggregateBySalespersonList, setAggregateBySalespersonList] = useState(false);
+  const [aggregateBySalespersonList, setAggregateBySalespersonList] = useState(
+    () => routeState.aggregateBySalespersonList === true
+  );
 
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => {
+    const n = Number(routeState.listIndex);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  });
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<CustomerOutstandingVsOverdueResponse | null>(null);
@@ -316,7 +483,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     [amountCountryCode, amountSymbol],
   );
   /** When set, refetches with the matching bucket key set to `true` in the API payload. */
-  const [activeBucketFilter, setActiveBucketFilter] = useState<BucketFilterKey | null>(null);
+  const [activeBucketFilter, setActiveBucketFilter] = useState<BucketFilterKey | null>(
+    () => routeState.activeBucketFilter ?? null
+  );
   const [emailRow, setEmailRow] = useState<CustomerOutstandingVsOverdueItem | null>(null);
 
   const [drawerOpened, setDrawerOpened] = useState(false);
@@ -325,6 +494,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [drawerResponse, setDrawerResponse] = useState<CustomerOutstandingVsOverdueResponse | null>(null);
+  const [drawerDocsResponse, setDrawerDocsResponse] =
+    useState<CustomerOutstandingDocumentsResponse | null>(null);
   const [drawerTitle, setDrawerTitle] = useState("");
   const {
     input: searchInput,
@@ -334,6 +505,40 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   } = useDashboardChartSearch();
 
   const requestSeq = useRef(0);
+  const restoredDocsDrawerKeyRef = useRef<string | null>(null);
+
+  /** Re-open the documents drawer when returning from invoice / JV / receipt / etc. */
+  useEffect(() => {
+    const st = (location.state || {}) as RouteState;
+    const restore = st.restoreDocsDrawer;
+    const code = (restore?.customerCode || "").trim();
+    if (!code) return;
+    if (restoredDocsDrawerKeyRef.current === location.key) return;
+    restoredDocsDrawerKeyRef.current = location.key;
+
+    const name = (restore?.customerName || code).trim();
+    const title = (restore?.drawerTitle || "").trim() || name;
+    const drawerIdx = Number(restore?.drawerIndex);
+    setDrawerTitle(title);
+    setDrawerError(null);
+    setDrawerResponse(null);
+    setDrawerDocsResponse(null);
+    setDrawerDetailMode({
+      type: "customer",
+      customerCode: code,
+      customerName: name,
+      bucket: restore?.bucket ?? null,
+      ...(restore?.returnTo ? { returnTo: restore.returnTo } : {}),
+    });
+    setDrawerIndex(Number.isFinite(drawerIdx) && drawerIdx >= 0 ? drawerIdx : 0);
+    setDrawerOpened(true);
+
+    const { restoreDocsDrawer: _omit, ...restState } = st;
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: restState,
+    });
+  }, [location.key, location.state, location.pathname, location.search, navigate]);
 
   const fetchData = useCallback(async () => {
     const seq = ++requestSeq.current;
@@ -383,6 +588,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     setDrawerDetailMode(null);
     setDrawerIndex(0);
     setDrawerResponse(null);
+    setDrawerDocsResponse(null);
     setDrawerError(null);
     setDrawerTitle("");
   }, []);
@@ -393,10 +599,116 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     setDrawerTitle(sp);
     setDrawerError(null);
     setDrawerResponse(null);
+    setDrawerDocsResponse(null);
     setDrawerDetailMode({ type: "salesperson", salespersonName: sp });
     setDrawerIndex(0);
     setDrawerOpened(true);
   }, []);
+
+  const openDrawerForCustomerDocs = useCallback(
+    (
+      row: CustomerOutstandingVsOverdueItem,
+      bucket?:
+        | "overdue"
+        | "days_1_30"
+        | "days_31_60"
+        | "days_61_90"
+        | "days_90_180"
+        | "days_180_plus"
+        | null,
+      returnTo?: { type: "salesperson"; salespersonName: string }
+    ) => {
+      const code = (row.customer_code || "").trim();
+      if (!code) return;
+      const name = (row.customer_name || code).trim();
+      const bucketLabel =
+        bucket === "overdue"
+          ? "Overdue"
+          : bucket === "days_1_30"
+            ? "1-30 days"
+            : bucket === "days_31_60"
+              ? "31-60 days"
+              : bucket === "days_61_90"
+                ? "61-90 days"
+                : bucket === "days_90_180"
+                  ? "90-180 days"
+                  : bucket === "days_180_plus"
+                    ? "180+ days"
+                    : null;
+      setDrawerTitle(bucketLabel ? `${name} · ${bucketLabel}` : name);
+      setDrawerError(null);
+      setDrawerResponse(null);
+      setDrawerDocsResponse(null);
+      setDrawerDetailMode({
+        type: "customer",
+        customerCode: code,
+        customerName: name,
+        bucket: bucket ?? null,
+        ...(returnTo ? { returnTo } : {}),
+      });
+      setDrawerIndex(0);
+      setDrawerOpened(true);
+    },
+    []
+  );
+
+  const handleDrawerBack = useCallback(() => {
+    if (drawerDetailMode?.type === "customer" && drawerDetailMode.returnTo) {
+      const sp = drawerDetailMode.returnTo.salespersonName;
+      setDrawerTitle(sp);
+      setDrawerError(null);
+      setDrawerDocsResponse(null);
+      setDrawerResponse(null);
+      setDrawerDetailMode({ type: "salesperson", salespersonName: sp });
+      setDrawerIndex(0);
+      return;
+    }
+    closeDrawer();
+  }, [closeDrawer, drawerDetailMode]);
+
+  const applyDrawerDocBucketFilter = useCallback(
+    (nextBucket: string | null) => {
+      if (drawerDetailMode?.type !== "customer") return;
+      const bucket = (nextBucket || "").trim() || null;
+      const allowed = new Set([
+        "days_1_30",
+        "days_31_60",
+        "days_61_90",
+        "days_90_180",
+        "days_180_plus",
+      ]);
+      const normalized =
+        bucket && allowed.has(bucket)
+          ? (bucket as
+              | "days_1_30"
+              | "days_31_60"
+              | "days_61_90"
+              | "days_90_180"
+              | "days_180_plus")
+          : null;
+      const name = drawerDetailMode.customerName;
+      const bucketLabel =
+        normalized === "days_1_30"
+          ? "1-30 days"
+          : normalized === "days_31_60"
+            ? "31-60 days"
+            : normalized === "days_61_90"
+              ? "61-90 days"
+              : normalized === "days_90_180"
+                ? "90-180 days"
+                : normalized === "days_180_plus"
+                  ? "180+ days"
+                  : null;
+      setDrawerTitle(bucketLabel ? `${name} · ${bucketLabel}` : name);
+      setDrawerDocsResponse(null);
+      setDrawerDetailMode({
+        ...drawerDetailMode,
+        bucket: normalized,
+      });
+      setDrawerIndex(0);
+    },
+    [drawerDetailMode]
+  );
 
   useEffect(() => {
     if (!drawerOpened || !drawerDetailMode) return;
@@ -406,20 +718,38 @@ export default function CustomerOutstandingVsOverdueDashboard() {
       setDrawerLoading(true);
       setDrawerError(null);
       try {
-        // Salesperson drill-down: company + display_currency + salesperson:true + salesman only.
-        const data = await getCustomerOutstandingVsOverdueData({
-          company,
-          index: drawerIndex,
-          limit: PAGE_SIZE,
-          salesperson: true,
-          salesman: drawerDetailMode.salespersonName,
-        });
-        if (!cancelled) setDrawerResponse(data);
+        if (drawerDetailMode.type === "salesperson") {
+          const data = await getCustomerOutstandingVsOverdueData({
+            company,
+            index: drawerIndex,
+            limit: PAGE_SIZE,
+            salesperson: true,
+            salesman: drawerDetailMode.salespersonName,
+          });
+          if (!cancelled) {
+            setDrawerResponse(data);
+            setDrawerDocsResponse(null);
+          }
+        } else {
+          const data = await getCustomerOutstandingDocuments({
+            company,
+            customer_code: drawerDetailMode.customerCode,
+            index: drawerIndex,
+            limit: PAGE_SIZE,
+            ...(filters.location?.trim() ? { location: filters.location.trim() } : {}),
+            ...(drawerDetailMode.bucket ? { bucket: drawerDetailMode.bucket } : {}),
+          });
+          if (!cancelled) {
+            setDrawerDocsResponse(data);
+            setDrawerResponse(null);
+          }
+        }
       } catch (err) {
         console.error("Error loading outstanding detail drawer:", err);
         if (!cancelled) {
           setDrawerError("Unable to load detail.");
           setDrawerResponse(null);
+          setDrawerDocsResponse(null);
         }
       } finally {
         if (!cancelled) setDrawerLoading(false);
@@ -434,6 +764,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     drawerIndex,
     company,
     displayCurrencyMode,
+    filters.location,
   ]);
 
   useEffect(() => {
@@ -446,9 +777,15 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   const currentPage = Math.floor(index / PAGE_SIZE) + 1;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  const drawerTotal = drawerResponse?.total ?? 0;
+  const isCustomerDocDrawer = drawerDetailMode?.type === "customer";
+  const drawerTotal = isCustomerDocDrawer
+    ? drawerDocsResponse?.total ?? 0
+    : drawerResponse?.total ?? 0;
   const drawerCurrentPage = Math.floor(drawerIndex / PAGE_SIZE) + 1;
   const drawerTotalPages = Math.max(1, Math.ceil(drawerTotal / PAGE_SIZE));
+  const drawerHasContent = isCustomerDocDrawer
+    ? !!drawerDocsResponse
+    : !!drawerResponse;
 
   const locationOptions = useMemo(() => {
     const unique = Array.from(new Set(rows.map((r) => (r.location || "").trim()).filter(Boolean)));
@@ -1169,15 +1506,27 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             </Group>
                           ) : (
                             <Group gap={6} align="flex-start" wrap="wrap">
-                              <Box style={{ flex: "1 1 0", minWidth: 0, maxWidth: "100%" }}>
+                              <UnstyledButton
+                                type="button"
+                                onClick={() => openDrawerForCustomerDocs(row)}
+                                style={{
+                                  flex: "1 1 0",
+                                  minWidth: 0,
+                                  maxWidth: "100%",
+                                  textAlign: "left",
+                                  cursor: "pointer",
+                                  borderRadius: 6,
+                                }}
+                              >
                                 <Text
                                   {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
+                                  c="#105476"
                                   lineClamp={2}
                                   style={{ wordBreak: "break-word", minWidth: 0 }}
                                 >
                                   {row.customer_name}
                                 </Text>
-                              </Box>
+                              </UnstyledButton>
                               <Group gap={4} wrap="wrap">
                                 {(row.status_tags || []).map((tag) => {
                                   const st = statusTagStyle(tag);
@@ -1215,9 +1564,21 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                           </Text>
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.outstanding, whiteSpace: "nowrap" }}>
-                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                            {formatAmount(row.outstanding)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                              {formatAmount(row.outstanding)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row)}
+                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                            >
+                              <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                {formatAmount(row.outstanding)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.unadjust, whiteSpace: "nowrap" }}>
                           <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
@@ -1235,41 +1596,113 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                           </Text>
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.aging, whiteSpace: "nowrap" }}>
-                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                            {formatAmountCell(row.days_1_30, amountCountryCode, displayCurrencyCode, branchCountryCode)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                              {formatAmountCell(row.days_1_30, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row, "days_1_30")}
+                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                            >
+                              <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                {formatAmountCell(row.days_1_30, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.aging, whiteSpace: "nowrap" }}>
-                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                            {formatAmountCell(row.days_31_60, amountCountryCode, displayCurrencyCode, branchCountryCode)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                              {formatAmountCell(row.days_31_60, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row, "days_31_60")}
+                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                            >
+                              <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                {formatAmountCell(row.days_31_60, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.aging, whiteSpace: "nowrap" }}>
-                          <Text
-                            {...OSTD_TABLE_VALUE_TEXT}
-                            c={highlight61_90 ? "#EF4444" : OSTD_LIST_INK}
-                            style={ostdTableValueNumericStyle}
-                          >
-                            {formatAmountCell(row.days_61_90 ?? row.days_61_plus, amountCountryCode, displayCurrencyCode, branchCountryCode)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text
+                              {...OSTD_TABLE_VALUE_TEXT}
+                              c={highlight61_90 ? "#EF4444" : OSTD_LIST_INK}
+                              style={ostdTableValueNumericStyle}
+                            >
+                              {formatAmountCell(row.days_61_90 ?? row.days_61_plus, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row, "days_61_90")}
+                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                            >
+                              <Text
+                                {...OSTD_TABLE_VALUE_TEXT}
+                                c={highlight61_90 ? "#EF4444" : "#105476"}
+                                style={ostdTableValueNumericStyle}
+                              >
+                                {formatAmountCell(row.days_61_90 ?? row.days_61_plus, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.aging, whiteSpace: "nowrap" }}>
-                          <Text
-                            {...OSTD_TABLE_VALUE_TEXT}
-                            c={highlightAged ? "#EF4444" : OSTD_LIST_INK}
-                            style={ostdTableValueNumericStyle}
-                          >
-                            {formatAmountCell(row.days_90_180, amountCountryCode, displayCurrencyCode, branchCountryCode)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text
+                              {...OSTD_TABLE_VALUE_TEXT}
+                              c={highlightAged ? "#EF4444" : OSTD_LIST_INK}
+                              style={ostdTableValueNumericStyle}
+                            >
+                              {formatAmountCell(row.days_90_180, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row, "days_90_180")}
+                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                            >
+                              <Text
+                                {...OSTD_TABLE_VALUE_TEXT}
+                                c={highlightAged ? "#EF4444" : "#105476"}
+                                style={ostdTableValueNumericStyle}
+                              >
+                                {formatAmountCell(row.days_90_180, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.aging, whiteSpace: "nowrap" }}>
-                          <Text
-                            {...OSTD_TABLE_VALUE_TEXT}
-                            c={highlightAged ? "#EF4444" : OSTD_LIST_INK}
-                            style={ostdTableValueNumericStyle}
-                          >
-                            {formatAmountCell(row.days_180_plus, amountCountryCode, displayCurrencyCode, branchCountryCode)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text
+                              {...OSTD_TABLE_VALUE_TEXT}
+                              c={highlightAged ? "#EF4444" : OSTD_LIST_INK}
+                              style={ostdTableValueNumericStyle}
+                            >
+                              {formatAmountCell(row.days_180_plus, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row, "days_180_plus")}
+                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                            >
+                              <Text
+                                {...OSTD_TABLE_VALUE_TEXT}
+                                c={highlightAged ? "#EF4444" : "#105476"}
+                                style={ostdTableValueNumericStyle}
+                              >
+                                {formatAmountCell(row.days_180_plus, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.risk, whiteSpace: "nowrap" }}>
                           <Box
@@ -1375,7 +1808,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
             }}
           >
             <Group gap={10} wrap="nowrap" align="center" style={{ minWidth: 0, flex: 1 }}>
-              <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Close" onClick={closeDrawer}>
+              <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Back" onClick={handleDrawerBack}>
                 <IconChevronLeft size={18} stroke={2} />
               </ActionIcon>
               <Text fw={600} fz={14} c="#0F172A" truncate style={{ minWidth: 0 }}>
@@ -1389,7 +1822,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
 
           <ScrollArea type="scroll" scrollbarSize={8} style={{ flex: 1, minHeight: 0 }}>
             <Stack gap="md" p={20} pb={32}>
-              {drawerLoading && !drawerResponse ? (
+              {drawerLoading && !drawerHasContent ? (
                 <Group justify="center" py="xl">
                   <Loader color="#101C2E" />
                 </Group>
@@ -1397,6 +1830,374 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                 <Alert color="red" title="Error">
                   {drawerError}
                 </Alert>
+              ) : isCustomerDocDrawer && drawerDocsResponse ? (
+                <>
+                  {(() => {
+                    const cust = drawerDocsResponse.customer;
+                    const docCurrency = resolveBranchCurrency(
+                      drawerDocsResponse.summary?.currency
+                    );
+                    const bucketNote = drawerDocsResponse.bucket_label
+                      ? ` · ${drawerDocsResponse.bucket_label} documents`
+                      : "";
+                    const filteredDocCount = drawerDocsResponse.total ?? 0;
+                    const docBucketFilterValue =
+                      drawerDetailMode?.type === "customer"
+                        ? drawerDetailMode.bucket || ""
+                        : "";
+                    return (
+                      <>
+                        <Flex gap={10} style={{ width: "100%" }}>
+                          <Box
+                            px={12}
+                            py={10}
+                            style={{
+                              width: "100%",
+                              background: "#FFFFFF",
+                              border: "1px solid #E2E8F0",
+                              borderRadius: 8,
+                              flex: 1.5,
+                            }}
+                          >
+                            <Text fz={11} fw={600} c="#94A3B8" tt="uppercase" mb={4}>
+                              Customer
+                            </Text>
+                            <Text fw={600} fz={14} c="#0F172A" lineClamp={2}>
+                              {cust.customer_name}
+                            </Text>
+                            <Text fz={12} fw={500} c="#64748B" mt={2} lineClamp={1}>
+                              {cust.customer_code}
+                              {cust.salesperson ? ` · ${cust.salesperson}` : ""}
+                              {cust.location ? ` · ${cust.location}` : ""}
+                            </Text>
+                            <Text fz={12} fw={500} c="#64748B" mt={4}>
+                              Credit {formatDaysCell(cust.credit_days)} days · Limit{" "}
+                              {formatAmountCell(
+                                cust.credit_amount,
+                                amountCountryCode,
+                                docCurrency,
+                                branchCountryCode
+                              )}
+                            </Text>
+                          </Box>
+                          <Stack gap={5} style={{ width: "100%", flex: 3 }}>
+                            <Group
+                              gap={5}
+                              wrap="nowrap"
+                              align="stretch"
+                              style={{ width: "100%" }}
+                            >
+                              {[
+                                { label: "Outstanding", value: cust.outstanding },
+                                { label: "Unadjust", value: cust.unadjust },
+                                { label: "Net", value: cust.net_outstanding },
+                                { label: "Overdue", value: cust.overdue },
+                              ].map((card) => (
+                                <Box
+                                  key={card.label}
+                                  px={10}
+                                  py={10}
+                                  style={{
+                                    flex: "1 1 0",
+                                    minWidth: 0,
+                                    background: "#FFFFFF",
+                                    border: "1px solid #E2E8F0",
+                                    borderRadius: 8,
+                                  }}
+                                >
+                                  <Text fz={10} fw={600} c="#94A3B8" tt="uppercase">
+                                    {card.label}
+                                  </Text>
+                                  <Text fz={13} fw={600} c="#0F172A" mt={6}>
+                                    {formatAmountCell(
+                                      card.value,
+                                      amountCountryCode,
+                                      docCurrency,
+                                      branchCountryCode
+                                    )}
+                                  </Text>
+                                </Box>
+                              ))}
+                            </Group>
+                            <Group
+                              gap={5}
+                              wrap="nowrap"
+                              align="stretch"
+                              style={{ width: "100%" }}
+                            >
+                              {[
+                                { label: "1-30", value: cust.days_1_30 },
+                                { label: "31-60", value: cust.days_31_60 },
+                                { label: "61-90", value: cust.days_61_90 },
+                                { label: "90-180", value: cust.days_90_180 },
+                                { label: "180+", value: cust.days_180_plus },
+                              ].map((card) => (
+                                <Box
+                                  key={card.label}
+                                  px={10}
+                                  py={10}
+                                  style={{
+                                    flex: "1 1 0",
+                                    minWidth: 0,
+                                    background: "#FFFFFF",
+                                    border: "1px solid #E2E8F0",
+                                    borderRadius: 8,
+                                  }}
+                                >
+                                  <Text fz={10} fw={600} c="#94A3B8" tt="uppercase">
+                                    {card.label}
+                                  </Text>
+                                  <Text fz={13} fw={600} c="#0F172A" mt={6}>
+                                    {formatAmountCell(
+                                      card.value,
+                                      amountCountryCode,
+                                      docCurrency,
+                                      branchCountryCode
+                                    )}
+                                  </Text>
+                                </Box>
+                              ))}
+                            </Group>
+                          </Stack>
+                        </Flex>
+                        <Text fz={13} fw={500} c="#64748B">
+                          As of {drawerDocsResponse.as_of ?? "—"} ·{" "}
+                          {formatCount(filteredDocCount)} open invoices
+                          {bucketNote}
+                        </Text>
+                        <Box style={{ position: "relative" }}>
+                          <LoadingOverlay
+                            visible={drawerLoading}
+                            overlayProps={{ opacity: 0.28 }}
+                            loaderProps={{ size: "sm", color: "#101C2E" }}
+                            zIndex={3}
+                          />
+                          <Box
+                            style={{
+                              background: enquiryConversionColors.panelBg,
+                              border: `1px solid ${enquiryConversionColors.panelBorder}`,
+                              borderRadius: enquiryConversionColors.radius,
+                              boxShadow: enquiryConversionColors.shadow,
+                              overflow: "hidden",
+                            }}
+                          >
+                            <Box
+                              className="co-ec-drawer-table"
+                              style={{ overflow: "auto", maxHeight: TABLE_SCROLL_MAX_HEIGHT }}
+                            >
+                              <Table
+                                striped={false}
+                                highlightOnHover
+                                verticalSpacing={10}
+                                horizontalSpacing="md"
+                                miw={900}
+                                style={{ tableLayout: "fixed", width: "100%" }}
+                              >
+                                <Table.Thead
+                                  style={{
+                                    position: "sticky",
+                                    top: 0,
+                                    zIndex: 2,
+                                    background: "#F8FAFC",
+                                  }}
+                                >
+                                  <Table.Tr
+                                    style={{
+                                      background: "#F8FAFC",
+                                      borderBottom: "1px solid #E9ECEF",
+                                    }}
+                                  >
+                                    {[
+                                      "Document",
+                                      "Date",
+                                      "Age",
+                                      "Type",
+                                      "Branch",
+                                      "Outstanding",
+                                      "Overdue",
+                                    ].map((h) => (
+                                      <Table.Th
+                                        key={h}
+                                        ta={
+                                          h === "Document" || h === "Type" || h === "Branch"
+                                            ? "left"
+                                            : "center"
+                                        }
+                                        fz={10}
+                                        fw={500}
+                                        c="#94A3B8"
+                                        tt="uppercase"
+                                        style={{ ...hdr, verticalAlign: "middle" }}
+                                      >
+                                        {h}
+                                      </Table.Th>
+                                    ))}
+                                    <Table.Th
+                                      ta="left"
+                                      fz={10}
+                                      fw={500}
+                                      c="#94A3B8"
+                                      tt="uppercase"
+                                      style={{ ...hdr, verticalAlign: "middle", minWidth: 120 }}
+                                    >
+                                      <Select
+                                        size="xs"
+                                        radius={4}
+                                        aria-label="Filter by bucket"
+                                        data={[
+                                          { value: "", label: "Bucket: All" },
+                                          { value: "days_1_30", label: "1-30 days" },
+                                          { value: "days_31_60", label: "31-60 days" },
+                                          { value: "days_61_90", label: "61-90 days" },
+                                          { value: "days_90_180", label: "90-180 days" },
+                                          { value: "days_180_plus", label: "180+ days" },
+                                        ]}
+                                        value={docBucketFilterValue}
+                                        onChange={(value) =>
+                                          applyDrawerDocBucketFilter(value || null)
+                                        }
+                                        allowDeselect={false}
+                                        styles={{
+                                          dropdown: {
+                                            zIndex: 400,
+                                          },
+                                          input: {
+                                            fontSize: 10,
+                                            fontWeight: 600,
+                                            textTransform: "uppercase",
+                                            color: "#64748B",
+                                            minHeight: 26,
+                                            height: 26,
+                                          },
+                                        }}
+                                      />
+                                    </Table.Th>
+                                  </Table.Tr>
+                                </Table.Thead>
+                                <Table.Tbody>
+                                  {(drawerDocsResponse.data || []).length === 0 ? (
+                                    <Table.Tr>
+                                      <Table.Td colSpan={8}>
+                                        <Text ta="center" py="sm" fz={13} fw={500} c="#64748B">
+                                          No documents found
+                                        </Text>
+                                      </Table.Td>
+                                    </Table.Tr>
+                                  ) : (
+                                    (drawerDocsResponse.data || []).map((doc) => {
+                                      const canOpenDoc = outstandingDocHasNavTarget(doc);
+                                      return (
+                                      <Table.Tr key={`doc-${doc.sno}-${doc.document_no}`}>
+                                        <Table.Td>
+                                          {canOpenDoc ? (
+                                            <UnstyledButton
+                                              type="button"
+                                              onClick={() => {
+                                                if (drawerDetailMode?.type !== "customer") return;
+                                                const returnToState: RouteState = {
+                                                  company,
+                                                  location: filters.location || null,
+                                                  salesman: filters.salesman || null,
+                                                  customer_name: filters.customer_name || null,
+                                                  risk: filters.risk || null,
+                                                  listIndex: index,
+                                                  aggregateBySalespersonList,
+                                                  activeBucketFilter,
+                                                  restoreDocsDrawer: {
+                                                    customerCode: drawerDetailMode.customerCode,
+                                                    customerName: drawerDetailMode.customerName,
+                                                    bucket: drawerDetailMode.bucket ?? null,
+                                                    ...(drawerDetailMode.returnTo
+                                                      ? { returnTo: drawerDetailMode.returnTo }
+                                                      : {}),
+                                                    drawerIndex,
+                                                    drawerTitle,
+                                                  },
+                                                };
+                                                void openOutstandingDocument(
+                                                  navigate,
+                                                  doc,
+                                                  returnToState
+                                                );
+                                              }}
+                                              style={{
+                                                textAlign: "left",
+                                                cursor: "pointer",
+                                                borderRadius: 4,
+                                              }}
+                                            >
+                                              <Text
+                                                {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
+                                                c="#105476"
+                                                style={{ textDecoration: "underline" }}
+                                              >
+                                                {doc.document_no || "—"}
+                                              </Text>
+                                            </UnstyledButton>
+                                          ) : (
+                                            <Text {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}>
+                                              {doc.document_no || "—"}
+                                            </Text>
+                                          )}
+                                        </Table.Td>
+                                        <Table.Td ta="center">
+                                          <Text {...OSTD_TABLE_VALUE_TEXT}>
+                                            {doc.doc_date || "—"}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td ta="center">
+                                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                                            {formatCount(doc.age_days)}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td>
+                                          <Text {...OSTD_TABLE_VALUE_TEXT} tt="capitalize">
+                                            {(doc.kind || "—").replace(/_/g, " ")}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td>
+                                          <Text {...OSTD_TABLE_VALUE_TEXT}>
+                                            {doc.location || doc.branch_code || "—"}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td ta="center">
+                                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                                            {formatAmountCell(
+                                              doc.outstanding,
+                                              amountCountryCode,
+                                              docCurrency,
+                                              branchCountryCode
+                                            )}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td ta="center">
+                                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                                            {formatAmountCell(
+                                              doc.overdue,
+                                              amountCountryCode,
+                                              docCurrency,
+                                              branchCountryCode
+                                            )}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td>
+                                          <Text {...OSTD_TABLE_VALUE_TEXT}>
+                                            {doc.bucket_label || "—"}
+                                          </Text>
+                                        </Table.Td>
+                                      </Table.Tr>
+                                      );
+                                    })
+                                  )}
+                                </Table.Tbody>
+                              </Table>
+                            </Box>
+                          </Box>
+                        </Box>
+                      </>
+                    );
+                  })()}
+                </>
               ) : (
                 <>
                   <Text fz={13} fw={500} c="#64748B">
@@ -1614,13 +2415,36 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                     </Tooltip>
                                   </Table.Td>
                                   <Table.Td style={{ ...col.customer, verticalAlign: "top" }}>
-                                    <Text
-                                      {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
-                                      lineClamp={2}
-                                      style={{ wordBreak: "break-word" }}
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          null,
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{
+                                        textAlign: "left",
+                                        width: "100%",
+                                        cursor: "pointer",
+                                        borderRadius: 6,
+                                      }}
                                     >
-                                      {drow.customer_name}
-                                    </Text>
+                                      <Text
+                                        {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
+                                        c="#105476"
+                                        lineClamp={2}
+                                        style={{ wordBreak: "break-word" }}
+                                      >
+                                        {drow.customer_name}
+                                      </Text>
+                                    </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.creditDays, whiteSpace: "nowrap" }}>
                                     <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
@@ -1633,9 +2457,26 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                     </Text>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.outstanding, whiteSpace: "nowrap" }}>
-                                    <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                                      {formatAmount(drow.outstanding)}
-                                    </Text>
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          null,
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                    >
+                                      <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                        {formatAmount(drow.outstanding)}
+                                      </Text>
+                                    </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.unadjust, whiteSpace: "nowrap" }}>
                                     <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
@@ -1653,41 +2494,126 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                     </Text>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
-                                    <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                                      {formatAmountCell(drow.days_1_30, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
-                                    </Text>
-                                  </Table.Td>
-                                  <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
-                                    <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                                      {formatAmountCell(drow.days_31_60, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
-                                    </Text>
-                                  </Table.Td>
-                                  <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
-                                    <Text
-                                      {...OSTD_TABLE_VALUE_TEXT}
-                                      c={highlight61_90d ? "#EF4444" : OSTD_LIST_INK}
-                                      style={ostdTableValueNumericStyle}
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          "days_1_30",
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
                                     >
-                                      {formatAmountCell(drow.days_61_90 ?? drow.days_61_plus, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
-                                    </Text>
+                                      <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                        {formatAmountCell(drow.days_1_30, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
+                                      </Text>
+                                    </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
-                                    <Text
-                                      {...OSTD_TABLE_VALUE_TEXT}
-                                      c={highlightAgedd ? "#EF4444" : OSTD_LIST_INK}
-                                      style={ostdTableValueNumericStyle}
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          "days_31_60",
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
                                     >
-                                      {formatAmountCell(drow.days_90_180, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
-                                    </Text>
+                                      <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                        {formatAmountCell(drow.days_31_60, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
+                                      </Text>
+                                    </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
-                                    <Text
-                                      {...OSTD_TABLE_VALUE_TEXT}
-                                      c={highlightAgedd ? "#EF4444" : OSTD_LIST_INK}
-                                      style={ostdTableValueNumericStyle}
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          "days_61_90",
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
                                     >
-                                      {formatAmountCell(drow.days_180_plus, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
-                                    </Text>
+                                      <Text
+                                        {...OSTD_TABLE_VALUE_TEXT}
+                                        c={highlight61_90d ? "#EF4444" : "#105476"}
+                                        style={ostdTableValueNumericStyle}
+                                      >
+                                        {formatAmountCell(drow.days_61_90 ?? drow.days_61_plus, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
+                                      </Text>
+                                    </UnstyledButton>
+                                  </Table.Td>
+                                  <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          "days_90_180",
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                    >
+                                      <Text
+                                        {...OSTD_TABLE_VALUE_TEXT}
+                                        c={highlightAgedd ? "#EF4444" : "#105476"}
+                                        style={ostdTableValueNumericStyle}
+                                      >
+                                        {formatAmountCell(drow.days_90_180, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
+                                      </Text>
+                                    </UnstyledButton>
+                                  </Table.Td>
+                                  <Table.Td ta="center" style={{ ...col.aging, whiteSpace: "nowrap" }}>
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          "days_180_plus",
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                    >
+                                      <Text
+                                        {...OSTD_TABLE_VALUE_TEXT}
+                                        c={highlightAgedd ? "#EF4444" : "#105476"}
+                                        style={ostdTableValueNumericStyle}
+                                      >
+                                        {formatAmountCell(drow.days_180_plus, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
+                                      </Text>
+                                    </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.risk, whiteSpace: "nowrap" }}>
                                     <Box
@@ -1720,7 +2646,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
               )}
             </Stack>
           </ScrollArea>
-          {drawerResponse && !drawerError && drawerDetailMode ? (
+          {drawerHasContent && !drawerError && drawerDetailMode ? (
             <Box
               px={20}
               py={14}

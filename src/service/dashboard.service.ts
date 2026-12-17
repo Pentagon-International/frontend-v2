@@ -941,6 +941,118 @@ export const getFilteredOutstandingData = async (
   }
 };
 
+export interface CustomerOutstandingDocumentItem {
+  sno: number;
+  document_no: string;
+  doc_date: string | null;
+  age_days: number;
+  kind: string;
+  branch_code: string;
+  location: string;
+  outstanding: string;
+  overdue: string;
+  bucket?: string | null;
+  bucket_label?: string;
+  invoice_id?: number | null;
+  reverse_invoice_id?: number | null;
+  supplier_invoice_id?: number | null;
+  reverse_supplier_invoice_id?: number | null;
+  journal_voucher_id?: number | null;
+  reverse_voucher_id?: number | null;
+  payment_id?: number | null;
+  receipt_id?: number | null;
+  due?: string | null;
+}
+
+export interface CustomerOutstandingDocumentCustomer {
+  customer_code: string;
+  customer_name: string;
+  salesperson?: string | null;
+  location?: string;
+  credit_days?: number | string;
+  credit_amount?: string | number;
+  outstanding: string;
+  unadjust?: string | number;
+  net_outstanding?: string | number;
+  overdue: string;
+  days_1_30: string;
+  days_31_60: string;
+  days_61_90: string;
+  days_90_180?: string | number;
+  days_180_plus?: string | number;
+  dso_days?: string | number;
+  risk?: string;
+  open_line_count?: number;
+}
+
+export interface CustomerOutstandingDocumentsResponse {
+  success: boolean;
+  message: string;
+  as_of: string;
+  bucket?: string | null;
+  bucket_label?: string;
+  company?: string;
+  customer: CustomerOutstandingDocumentCustomer;
+  summary: {
+    total_outstanding: string;
+    total_overdue: string;
+    open_invoices: number;
+    currency?: string;
+    days_1_30?: string;
+    days_31_60?: string;
+    days_61_90?: string;
+    days_90_180?: string;
+    days_180_plus?: string;
+  };
+  data: CustomerOutstandingDocumentItem[];
+  total: number;
+  index: number;
+  limit: number;
+}
+
+export interface CustomerOutstandingDocumentsFilters {
+  company: string;
+  customer_code: string;
+  location?: string;
+  branch_code?: string;
+  /** Aging / overdue band; omit for all open documents. */
+  bucket?: string | null;
+  index?: number;
+  limit?: number;
+}
+
+export const getCustomerOutstandingDocuments = async (
+  filters: CustomerOutstandingDocumentsFilters
+): Promise<CustomerOutstandingDocumentsResponse> => {
+  try {
+    const index = Number.isFinite(filters.index) ? Number(filters.index) : 0;
+    const limit = Number.isFinite(filters.limit) ? Number(filters.limit) : 30;
+    const queryParams = new URLSearchParams();
+    queryParams.append("index", String(index));
+    queryParams.append("limit", String(limit));
+    const url = `${URL.dashboard.customerOutstandingVsOverdueDocuments}?${queryParams.toString()}`;
+
+    const payload: Record<string, unknown> = {
+      company: filters.company,
+      customer_code: filters.customer_code,
+      ...getDashboardDisplayCurrencyFields(),
+    };
+    if (filters.location?.trim()) payload.location = filters.location.trim();
+    if (filters.branch_code?.trim()) payload.branch_code = filters.branch_code.trim();
+    if (filters.bucket?.trim()) payload.bucket = filters.bucket.trim();
+
+    const response = await postAPICall(url, payload);
+    noteMissingPipelineExchangeRate(
+      payload.display_currency as string | undefined,
+      response,
+    );
+    return response as CustomerOutstandingDocumentsResponse;
+  } catch (error) {
+    console.error("Error fetching customer outstanding documents:", error);
+    throw error;
+  }
+};
+
 export const getCustomerOutstandingVsOverdueData = async (
   filters: CustomerOutstandingVsOverdueFilters
 ): Promise<CustomerOutstandingVsOverdueResponse> => {
