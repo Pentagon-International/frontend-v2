@@ -219,13 +219,13 @@ const hdr = {
 const col = {
   send: { width: "4%", minWidth: 44, maxWidth: 52 } as const,
   customer: { width: "16%", minWidth: 88, maxWidth: 180 } as const,
-  outstanding: { width: "9%", minWidth: 72 } as const,
-  netOutstanding: { width: "9%", minWidth: 88 } as const,
-  overdue: { width: "9%", minWidth: 72 } as const,
-  aging: { width: "6%", minWidth: 56 } as const,
-  unadjust: { width: "8%", minWidth: 88 } as const,
-  creditDays: { width: "6.5%", minWidth: 64 } as const,
-  creditLimit: { width: "8%", minWidth: 72 } as const,
+  outstanding: { width: "9%", minWidth: 150 } as const,
+  netOutstanding: { width: "9%", minWidth: 150 } as const,
+  overdue: { width: "9%", minWidth: 150 } as const,
+  aging: { width: "9%", minWidth: 150 } as const,
+  unadjust: { width: "8%", minWidth: 150 } as const,
+  creditDays: { width: "4%", minWidth: 64 } as const,
+  creditLimit: { width: "8%", minWidth: 150 } as const,
   risk: { width: "7%", minWidth: 56 } as const,
 };
 
@@ -277,6 +277,15 @@ const OSTD_TABLE_VALUE_TEXT = {
 
 const ostdTableValueNumericStyle = {
   fontVariantNumeric: "tabular-nums" as const,
+  textAlign: "center" as const,
+};
+
+/** Full-width amount/aging cell buttons — keep value centered inside the control. */
+const OSTD_AMOUNT_BUTTON_STYLE = {
+  cursor: "pointer",
+  borderRadius: 4,
+  width: "100%",
+  textAlign: "center" as const,
 };
 
 const OSTD_DOCS_RETURN_TO = "/dashboard/customer-outstanding-vs-overdue";
@@ -1572,7 +1581,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             <UnstyledButton
                               type="button"
                               onClick={() => openDrawerForCustomerDocs(row)}
-                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
                             >
                               <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
                                 {formatAmount(row.outstanding)}
@@ -1604,7 +1613,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             <UnstyledButton
                               type="button"
                               onClick={() => openDrawerForCustomerDocs(row, "days_1_30")}
-                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
                             >
                               <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
                                 {formatAmountCell(row.days_1_30, amountCountryCode, displayCurrencyCode, branchCountryCode)}
@@ -1621,7 +1630,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             <UnstyledButton
                               type="button"
                               onClick={() => openDrawerForCustomerDocs(row, "days_31_60")}
-                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
                             >
                               <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
                                 {formatAmountCell(row.days_31_60, amountCountryCode, displayCurrencyCode, branchCountryCode)}
@@ -1642,7 +1651,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             <UnstyledButton
                               type="button"
                               onClick={() => openDrawerForCustomerDocs(row, "days_61_90")}
-                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
                             >
                               <Text
                                 {...OSTD_TABLE_VALUE_TEXT}
@@ -1667,7 +1676,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             <UnstyledButton
                               type="button"
                               onClick={() => openDrawerForCustomerDocs(row, "days_90_180")}
-                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
                             >
                               <Text
                                 {...OSTD_TABLE_VALUE_TEXT}
@@ -1692,7 +1701,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                             <UnstyledButton
                               type="button"
                               onClick={() => openDrawerForCustomerDocs(row, "days_180_plus")}
-                              style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
                             >
                               <Text
                                 {...OSTD_TABLE_VALUE_TEXT}
@@ -2471,7 +2480,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                             : undefined
                                         )
                                       }
-                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
                                     >
                                       <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
                                         {formatAmount(drow.outstanding)}
@@ -2508,7 +2517,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                             : undefined
                                         )
                                       }
-                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
                                     >
                                       <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
                                         {formatAmountCell(drow.days_1_30, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
@@ -2530,7 +2539,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                             : undefined
                                         )
                                       }
-                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
                                     >
                                       <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
                                         {formatAmountCell(drow.days_31_60, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
@@ -2552,7 +2561,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                             : undefined
                                         )
                                       }
-                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
                                     >
                                       <Text
                                         {...OSTD_TABLE_VALUE_TEXT}
@@ -2578,7 +2587,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                             : undefined
                                         )
                                       }
-                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
                                     >
                                       <Text
                                         {...OSTD_TABLE_VALUE_TEXT}
@@ -2604,7 +2613,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                             : undefined
                                         )
                                       }
-                                      style={{ cursor: "pointer", borderRadius: 4, width: "100%" }}
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
                                     >
                                       <Text
                                         {...OSTD_TABLE_VALUE_TEXT}
