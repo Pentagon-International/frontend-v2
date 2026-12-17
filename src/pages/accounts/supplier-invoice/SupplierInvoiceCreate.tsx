@@ -75,12 +75,17 @@ import {
 import {
   bindMoneyWholeNumberMode,
   clampCurrencyMoneyAmountBound,
+  clampGstMoneyAmount,
   clampMoneyAmountBound,
+  formatCurrencyAmountForUi,
+  formatGstMoneyAmount,
   formatMoneyAmount,
   formatMoneyAmountBound,
   formatMoneyAmountForUi,
   getAmountDecimalScale,
   isVietnamBranchFromUser,
+  roundGstMoneyHalfToEven,
+  roundGstMoneyToDecimals,
   roundLocalMoneyToDecimals,
 } from "../../../utils/nonDecimalMoneyAmount";
 import { getAmountNumberInputFormatProps } from "../../../utils/amountDisplayFormat";
@@ -366,6 +371,33 @@ function toLocalAmount(
   return rounded == null || !Number.isFinite(rounded) ? null : rounded;
 }
 
+/** CGST/SGST/IGST: always 2 dp with half-to-even (never Vietnam whole numbers). */
+function toGstAmount(
+  value: number | string | null | undefined,
+): number | null {
+  const rounded = roundGstMoneyToDecimals(value);
+  return rounded == null || !Number.isFinite(rounded) ? null : rounded;
+}
+
+function clampGstAmount(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value))
+    return value === undefined ? null : value;
+  const rounded = clampGstMoneyAmount(value);
+  if (rounded == null) return null;
+  if (Math.abs(rounded) > AMOUNT_MAX)
+    return rounded > 0 ? AMOUNT_MAX : -AMOUNT_MAX;
+  return rounded;
+}
+
+function formatGstAmountToTwoDecimals(
+  value: number | null | undefined,
+): string {
+  if (value == null || !Number.isFinite(value)) {
+    return formatGstMoneyAmount(0);
+  }
+  return formatGstMoneyAmount(clampGstAmount(value));
+}
+
 function parseOptionalNumber(
   value: number | string | null | undefined,
 ): number | null {
@@ -493,20 +525,20 @@ function computeSameRowGstAmounts(
   const cgstRate = rates.cgst ?? 0;
   const sgstRate = rates.sgst ?? 0;
   const sameState = rates.same_state;
-  // Tax base stays display-rounded so GST is unchanged by raw FX locals.
-  const taxBase = clampLocalAmount(localAmount) ?? 0;
+  // Tax base: normal 2 dp. GST amounts: half-to-even so 6705.585 → 6705.58.
+  const taxBase = clampAmount(localAmount) ?? 0;
   const igstAmt =
     sameState || igstRate <= 0
       ? 0
-      : clampLocalAmount((taxBase * Number(igstRate)) / 100);
+      : clampGstAmount((taxBase * Number(igstRate)) / 100);
   const cgstAmt =
     !sameState || cgstRate <= 0
       ? 0
-      : clampLocalAmount((taxBase * Number(cgstRate)) / 100);
+      : clampGstAmount((taxBase * Number(cgstRate)) / 100);
   const sgstAmt =
     !sameState || sgstRate <= 0
       ? 0
-      : clampLocalAmount((taxBase * Number(sgstRate)) / 100);
+      : clampGstAmount((taxBase * Number(sgstRate)) / 100);
   // Keep only situation-relevant rates so UI same-state detection cannot
   // see leftover CGST/SGST/IGST percents from the rates API at once.
   return {
@@ -924,7 +956,8 @@ async function enrichChargesWithSameRowGst(
       if (!sac) {
         return { ...synced, ...EMPTY_SAME_ROW_GST };
       }
-      const local = clampLocalAmount(synced.amount_in_local ?? 0) ?? 0;
+      // Display-round local first; GST itself uses half-to-even in computeSameRowGstAmounts.
+      const local = clampAmount(synced.amount_in_local ?? 0) ?? 0;
       if (hasSez) {
         return { ...synced, ...computeSameRowGstAmounts(local, zeroRates) };
       }
@@ -1024,15 +1057,15 @@ function mapPaymentRequestChargeToSupplierRow(
     igst_rate: parseOptionalNumber(
       c.igst_rate as string | number | null | undefined,
     ),
-    igst: toLocalAmount(c.igst as string | number | null | undefined),
+    igst: toGstAmount(c.igst as string | number | null | undefined),
     cgst_rate: parseOptionalNumber(
       c.cgst_rate as string | number | null | undefined,
     ),
-    cgst: toLocalAmount(c.cgst as string | number | null | undefined),
+    cgst: toGstAmount(c.cgst as string | number | null | undefined),
     sgst_rate: parseOptionalNumber(
       c.sgst_rate as string | number | null | undefined,
     ),
-    sgst: toLocalAmount(c.sgst as string | number | null | undefined),
+    sgst: toGstAmount(c.sgst as string | number | null | undefined),
     // Preserve Dr/Cr exactly as returned by the payment request.
     Dr_Cr: normalizeDrCr(rawDrCr),
   };
@@ -1300,11 +1333,11 @@ function mapApiChargesToRows(charges: ApiCharge[]): ChargeRow[] {
     amount_in_local,
     tax_code: c.tax_code ?? "",
     igst_rate: parseOptionalNumber(c.igst_rate),
-    igst: toLocalAmount(c.igst),
+    igst: toGstAmount(c.igst),
     cgst_rate: parseOptionalNumber(c.cgst_rate),
-    cgst: toLocalAmount(c.cgst),
+    cgst: toGstAmount(c.cgst),
     sgst_rate: parseOptionalNumber(c.sgst_rate),
-    sgst: toLocalAmount(c.sgst),
+    sgst: toGstAmount(c.sgst),
     Dr_Cr: (() => {
       const v = (c.Dr_Cr ?? "").toString().toUpperCase();
       return (v === "CR" || v === "DR" ? (v === "CR" ? "Cr" : "Dr") : "Dr") as
@@ -3307,9 +3340,9 @@ export default function SupplierInvoiceCreate({
 
     return {
       local_total: clampLocalAmount(local) ?? 0,
-      igst_total: clampLocalAmount(showGstTax ? igst : 0) ?? 0,
-      cgst_total: clampLocalAmount(showGstTax ? cgst : 0) ?? 0,
-      sgst_total: clampLocalAmount(showGstTax ? sgst : 0) ?? 0,
+      igst_total: clampGstAmount(showGstTax ? igst : 0) ?? 0,
+      cgst_total: clampGstAmount(showGstTax ? cgst : 0) ?? 0,
+      sgst_total: clampGstAmount(showGstTax ? sgst : 0) ?? 0,
       vat_total: clampLocalAmount(vatTotal) ?? 0,
     };
   }, [
@@ -3910,9 +3943,12 @@ export default function SupplierInvoiceCreate({
               igst_rate: clearIndiaSameRowGst
                 ? null
                 : formatAmountToTwoDecimals(c.igst_rate ?? 0),
+              // India GST: half-to-even 2 dp; overseas VAT: local amount rounding.
               igst: clearIndiaSameRowGst
                 ? null
-                : formatLocalAmount(c.igst ?? 0),
+                : includeIndiaSameRowGst
+                  ? formatGstAmountToTwoDecimals(c.igst ?? 0)
+                  : formatLocalAmount(c.igst ?? 0),
             }
           : {}),
         ...(includeIndiaSameRowGst
@@ -3922,13 +3958,13 @@ export default function SupplierInvoiceCreate({
                 : formatAmountToTwoDecimals(c.cgst_rate ?? 0),
               cgst: clearIndiaSameRowGst
                 ? null
-                : formatLocalAmount(c.cgst ?? 0),
+                : formatGstAmountToTwoDecimals(c.cgst ?? 0),
               sgst_rate: clearIndiaSameRowGst
                 ? null
                 : formatAmountToTwoDecimals(c.sgst_rate ?? 0),
               sgst: clearIndiaSameRowGst
                 ? null
-                : formatLocalAmount(c.sgst ?? 0),
+                : formatGstAmountToTwoDecimals(c.sgst ?? 0),
             }
           : {}),
       };
@@ -3972,15 +4008,17 @@ export default function SupplierInvoiceCreate({
       cgst_amount:
         isOverseasCrjDaybook || values.cgst_amount == null
           ? null
-          : formatAmountToTwoDecimals(values.cgst_amount),
+          : formatGstAmountToTwoDecimals(values.cgst_amount),
       sgst_amount:
         isOverseasCrjDaybook || values.sgst_amount == null
           ? null
-          : formatAmountToTwoDecimals(values.sgst_amount),
+          : formatGstAmountToTwoDecimals(values.sgst_amount),
       igst_amount:
         isOverseasCrjDaybook || values.igst_amount == null
           ? null
-          : formatAmountToTwoDecimals(values.igst_amount),
+          : isIndiaUser
+            ? formatGstAmountToTwoDecimals(values.igst_amount)
+            : formatAmountToTwoDecimals(values.igst_amount),
       Inv_crn_amount: formatLocalAmount(values.Inv_crn_amount ?? 0),
       approved_amount: formatLocalAmount(values.approved_amount ?? 0),
       difference_amount: formatLocalAmount(values.difference_amount ?? 0),
@@ -4197,22 +4235,22 @@ export default function SupplierInvoiceCreate({
       // Prefer same-row when present (matches unposted live header sync).
       if (hasSameRowGst) {
         return {
-          cgst: round2(sameCgst),
-          sgst: round2(sameSgst),
-          igst: round2(sameIgst),
+          cgst: roundGstMoneyHalfToEven(sameCgst),
+          sgst: roundGstMoneyHalfToEven(sameSgst),
+          igst: roundGstMoneyHalfToEven(sameIgst),
         };
       }
       if (hasGstBreakupRows) {
         return {
-          cgst: round2(rowCgst),
-          sgst: round2(rowSgst),
-          igst: round2(rowIgst),
+          cgst: roundGstMoneyHalfToEven(rowCgst),
+          sgst: roundGstMoneyHalfToEven(rowSgst),
+          igst: roundGstMoneyHalfToEven(rowIgst),
         };
       }
       return {
-        cgst: round2(sameCgst),
-        sgst: round2(sameSgst),
-        igst: round2(sameIgst),
+        cgst: roundGstMoneyHalfToEven(sameCgst),
+        sgst: roundGstMoneyHalfToEven(sameSgst),
+        igst: roundGstMoneyHalfToEven(sameIgst),
       };
     },
     [],
@@ -4223,9 +4261,15 @@ export default function SupplierInvoiceCreate({
     (values: SupplierInvoiceFormValues): boolean => {
       if (!showGstTax) return true;
       const totals = sumChargesGstTotals(values.charges_data ?? []);
-      const headerCgst = round2(parseNum(values.cgst_amount) ?? 0);
-      const headerSgst = round2(parseNum(values.sgst_amount) ?? 0);
-      const headerIgst = round2(parseNum(values.igst_amount) ?? 0);
+      const headerCgst = roundGstMoneyHalfToEven(
+        parseNum(values.cgst_amount) ?? 0,
+      );
+      const headerSgst = roundGstMoneyHalfToEven(
+        parseNum(values.sgst_amount) ?? 0,
+      );
+      const headerIgst = roundGstMoneyHalfToEven(
+        parseNum(values.igst_amount) ?? 0,
+      );
       if (
         headerCgst !== totals.cgst ||
         headerSgst !== totals.sgst ||
@@ -4793,9 +4837,9 @@ export default function SupplierInvoiceCreate({
             is_gst_breakup: true,
             currency_id: currencyId != null ? Number(currencyId) : null,
             roe: parseRoeForPayload(roe),
-            amount: amount != null ? Number(amount) : null,
+            amount: amount != null ? clampGstAmount(Number(amount)) : null,
             amount_in_local:
-              amount != null ? clampLocalAmount(Number(amount)) : null,
+              amount != null ? clampGstAmount(Number(amount)) : null,
             tax_code: "",
             ...EMPTY_SAME_ROW_GST,
             Dr_Cr: normalizeDrCr(t.Dr_Cr ?? taxRowDrCr),
@@ -4836,7 +4880,7 @@ export default function SupplierInvoiceCreate({
               return { ...row, ...EMPTY_SAME_ROW_GST };
             }
             const local =
-              clampLocalAmount(
+              clampAmount(
                 row.amount_in_local ??
                   computeChargeLocalAmount(row.amount, row.roe) ??
                   0,
@@ -6289,11 +6333,12 @@ export default function SupplierInvoiceCreate({
                   onChange={(v) =>
                     form.setFieldValue(
                       "cgst_amount",
-                      typeof v === "number" ? clampAmount(v) : null,
+                      typeof v === "number" ? clampGstAmount(v) : null,
                     )
                   }
                   min={0}
                   decimalScale={currencyAmountDecimalScale}
+                  fixedDecimalScale
                   hideControls
                   styles={effectiveInputStyles}
                 />
@@ -6313,11 +6358,12 @@ export default function SupplierInvoiceCreate({
                   onChange={(v) =>
                     form.setFieldValue(
                       "sgst_amount",
-                      typeof v === "number" ? clampAmount(v) : null,
+                      typeof v === "number" ? clampGstAmount(v) : null,
                     )
                   }
                   min={0}
                   decimalScale={currencyAmountDecimalScale}
+                  fixedDecimalScale
                   hideControls
                   styles={effectiveInputStyles}
                 />
@@ -6332,11 +6378,12 @@ export default function SupplierInvoiceCreate({
                   onChange={(v) =>
                     form.setFieldValue(
                       "igst_amount",
-                      typeof v === "number" ? clampAmount(v) : null,
+                      typeof v === "number" ? clampGstAmount(v) : null,
                     )
                   }
                   min={0}
                   decimalScale={currencyAmountDecimalScale}
+                  fixedDecimalScale
                   hideControls
                   styles={effectiveInputStyles}
                   disabled={
@@ -7352,7 +7399,8 @@ export default function SupplierInvoiceCreate({
                           readOnly
                           disabled={vendorGstUnregistered}
                           min={0}
-                          decimalScale={localAmountDecimalScale}
+                          decimalScale={currencyAmountDecimalScale}
+                          fixedDecimalScale
                           hideControls
                           styles={readOnlyFieldStyles}
                         />
@@ -7370,7 +7418,8 @@ export default function SupplierInvoiceCreate({
                           readOnly
                           disabled={vendorGstUnregistered}
                           min={0}
-                          decimalScale={localAmountDecimalScale}
+                          decimalScale={currencyAmountDecimalScale}
+                          fixedDecimalScale
                           hideControls
                           styles={readOnlyFieldStyles}
                         />
@@ -7388,7 +7437,8 @@ export default function SupplierInvoiceCreate({
                           readOnly
                           disabled={vendorGstUnregistered}
                           min={0}
-                          decimalScale={localAmountDecimalScale}
+                          decimalScale={currencyAmountDecimalScale}
+                          fixedDecimalScale
                           hideControls
                           styles={readOnlyFieldStyles}
                         />
@@ -7546,7 +7596,7 @@ export default function SupplierInvoiceCreate({
                                   IGST Total
                                 </Text>
                                 <Text size="lg" fw={600} c="#105476">
-                                  {formatMoneyAmountForUi(
+                                  {formatCurrencyAmountForUi(
                                     chargesSectionTotals.igst_total,
                                   )}
                                 </Text>
@@ -7560,7 +7610,7 @@ export default function SupplierInvoiceCreate({
                                   CGST Total
                                 </Text>
                                 <Text size="lg" fw={600} c="#105476">
-                                  {formatMoneyAmountForUi(
+                                  {formatCurrencyAmountForUi(
                                     chargesSectionTotals.cgst_total,
                                   )}
                                 </Text>
@@ -7574,7 +7624,7 @@ export default function SupplierInvoiceCreate({
                                   SGST Total
                                 </Text>
                                 <Text size="lg" fw={600} c="#105476">
-                                  {formatMoneyAmountForUi(
+                                  {formatCurrencyAmountForUi(
                                     chargesSectionTotals.sgst_total,
                                   )}
                                 </Text>
@@ -7675,7 +7725,7 @@ export default function SupplierInvoiceCreate({
                                   <Table.Td style={{ fontSize: "13px" }}>
                                     {row.total_amount != null ||
                                     row.amount_in_local != null
-                                      ? formatMoneyAmountForUi(
+                                      ? formatCurrencyAmountForUi(
                                           Number(
                                             row.total_amount ??
                                               row.amount_in_local,

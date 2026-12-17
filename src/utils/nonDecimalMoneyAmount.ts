@@ -232,3 +232,55 @@ export function clampCurrencyMoneyAmountBound(
 ): number | null {
   return clampMoneyAmount(value, false);
 }
+
+/**
+ * GST amount rounding: 2 decimal places, half-to-even (banker's rounding).
+ * Matches Python/Decimal ROUND_HALF_EVEN used by many GST backends:
+ * e.g. 37253.25 × 18% = 6705.585 → 6705.58 (half-up would yield 6705.59).
+ */
+export function roundGstMoneyHalfToEven(value: number): number {
+  if (!Number.isFinite(value)) return value;
+  const sign = value < 0 ? -1 : 1;
+  // Stabilize binary float noise before detecting exact midpoints (.xx5).
+  const abs = parseFloat(Math.abs(value).toFixed(6));
+  const scaled = abs * 100;
+  const floor = Math.floor(scaled + 1e-9);
+  const frac = scaled - floor;
+  let whole: number;
+  if (frac > 0.5 + 1e-9) {
+    whole = floor + 1;
+  } else if (frac < 0.5 - 1e-9) {
+    whole = floor;
+  } else {
+    // Exactly halfway → nearest even hundredth.
+    whole = floor % 2 === 0 ? floor : floor + 1;
+  }
+  return (sign * whole) / 100;
+}
+
+export function clampGstMoneyAmount(
+  value: number | null | undefined,
+): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return roundGstMoneyHalfToEven(n);
+}
+
+export function formatGstMoneyAmount(
+  value: number | null | undefined,
+): string {
+  const clamped = clampGstMoneyAmount(value ?? 0);
+  return (clamped ?? 0).toFixed(2);
+}
+
+export function roundGstMoneyToDecimals(
+  value: number | string | null | undefined,
+): number | null | undefined {
+  if (value === null) return null;
+  if (value === undefined) return undefined;
+  if (value === "") return undefined;
+  const num = typeof value === "string" ? parseFloat(value) : value;
+  if (!Number.isFinite(num)) return undefined;
+  return roundGstMoneyHalfToEven(num);
+}
