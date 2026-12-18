@@ -15,6 +15,7 @@ import {
   Checkbox,
   Grid,
   Group,
+  HoverCard,
   Loader,
   MantineProvider,
   Select,
@@ -191,6 +192,8 @@ type JobProfitRow = {
   verified_by?: string | null;
   verified_at?: string | null;
   hold_remark?: string | null;
+  /** UserMaster names who can pricing-verify this house. */
+  pricing_person?: string[] | null;
   /** @deprecated Nested houses — API now returns flat house rows. */
   houses?: HouseRow[];
 };
@@ -354,6 +357,90 @@ function CustomerNamesDisplay({
         {displayText}
       </Text>
     </Tooltip>
+  );
+}
+
+function getPricingPersonNames(row: JobProfitRow): string[] {
+  const raw = row.pricing_person;
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const names = raw
+    .map((name) => String(name ?? "").trim())
+    .filter(Boolean);
+  return [...new Set(names)];
+}
+
+/** Shows one pricing person; hover lists all names (selectable to copy). */
+function PricingPersonDisplay({
+  row,
+  color,
+  muted,
+  fontFamily,
+}: {
+  row: JobProfitRow;
+  color: string;
+  muted: string;
+  fontFamily: string;
+}) {
+  const names = getPricingPersonNames(row);
+  if (names.length === 0) {
+    return (
+      <Text size="sm" c={muted}>
+        —
+      </Text>
+    );
+  }
+
+  const firstName = names[0];
+  if (names.length === 1) {
+    return (
+      <Text size="sm" c={color}>
+        {firstName}
+      </Text>
+    );
+  }
+
+  const fullText = names.join(", ");
+  return (
+    <HoverCard
+      width={320}
+      shadow="md"
+      withArrow
+      openDelay={150}
+      closeDelay={250}
+      position="bottom-start"
+      withinPortal
+    >
+      <HoverCard.Target>
+        <Text
+          size="sm"
+          c={color}
+          style={{ cursor: "default", display: "inline-block" }}
+        >
+          {firstName}
+        </Text>
+      </HoverCard.Target>
+      <HoverCard.Dropdown
+        style={{
+          fontFamily,
+          userSelect: "text",
+          WebkitUserSelect: "text",
+        }}
+      >
+        <Text
+          size="xs"
+          c={color}
+          style={{
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+            userSelect: "text",
+            WebkitUserSelect: "text",
+            cursor: "text",
+          }}
+        >
+          {fullText}
+        </Text>
+      </HoverCard.Dropdown>
+    </HoverCard>
   );
 }
 
@@ -1226,7 +1313,7 @@ export default function JobProfitVerificationMaster({
 
   const loading = isLoading || isFetching || isRestoring;
   const tableColumnCount =
-    (isApprovalMode ? 20 : 21) + (showBrokerageColumn ? 2 : 0);
+    (isApprovalMode ? 21 : 22) + (showBrokerageColumn ? 2 : 0);
   /** Approval rows share one height + vertical pad so the first row matches the rest. */
   const tdPad = isApprovalMode
     ? {
@@ -1887,6 +1974,7 @@ export default function JobProfitVerificationMaster({
                           )}
                         />
                       </th>
+                      <th style={mergeTh(140, 140)}>Pricing</th>
                       {!isSalesperson ? (
                         <th style={mergeTh(150, 150)}>
                           <ERPListColumnHeaderFilter
@@ -2172,6 +2260,14 @@ export default function JobProfitVerificationMaster({
                             <CustomerNamesDisplay
                               row={row}
                               color={fg}
+                              fontFamily={theme.fontSans}
+                            />
+                          </td>
+                          <td style={tdPad}>
+                            <PricingPersonDisplay
+                              row={row}
+                              color={fg}
+                              muted={muted}
                               fontFamily={theme.fontSans}
                             />
                           </td>
