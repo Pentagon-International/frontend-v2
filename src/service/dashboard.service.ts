@@ -951,6 +951,8 @@ export interface CustomerOutstandingDocumentItem {
   location: string;
   outstanding: string;
   overdue: string;
+  /** Direct-line total local amount (face value before knock-offs). */
+  original_doc_amount?: string | number;
   bucket?: string | null;
   bucket_label?: string;
   invoice_id?: number | null;
@@ -1015,6 +1017,8 @@ export interface CustomerOutstandingDocumentsFilters {
   customer_code: string;
   location?: string;
   branch_code?: string;
+  /** Finance dashboard: admin-like AR for the given branch only. */
+  finance_scope?: boolean;
   /** Aging / overdue band; omit for all open documents. */
   bucket?: string | null;
   index?: number;
@@ -1039,6 +1043,7 @@ export const getCustomerOutstandingDocuments = async (
     };
     if (filters.location?.trim()) payload.location = filters.location.trim();
     if (filters.branch_code?.trim()) payload.branch_code = filters.branch_code.trim();
+    if (filters.finance_scope === true) payload.finance_scope = true;
     if (filters.bucket?.trim()) payload.bucket = filters.bucket.trim();
 
     const response = await postAPICall(url, payload);

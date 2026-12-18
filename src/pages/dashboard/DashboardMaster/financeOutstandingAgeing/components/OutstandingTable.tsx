@@ -23,16 +23,20 @@ import {
   OST_WARN_BG,
 } from "../theme";
 
-const TABLE_SCROLL_MIN_WIDTH = 1600;
+/** Wide enough for nowrap headers (e.g. Unadjusted Credit) without colliding. */
+const TABLE_SCROLL_MIN_WIDTH = 2200;
 const TABLE_SCROLL_MAX_HEIGHT = "min(68vh, 720px)";
+/** Match Sales outstanding clickable links (blue, no underline). */
+const LINK_BLUE = "#105476";
 
 function tableRowGrid(compact: boolean): CSSProperties {
   return {
     display: "grid",
+    // Col 1 = Customer/Branch (wider). Middle = amounts/aging. Last = Risk.
     gridTemplateColumns: compact
-      ? "minmax(120px, 1.35fr) repeat(13, minmax(52px, 1fr)) minmax(44px, 0.7fr)"
-      : "minmax(140px, 1.4fr) repeat(13, minmax(64px, 1fr)) minmax(56px, 0.75fr)",
-    gap: compact ? 8 : 12,
+      ? "minmax(200px, 2.2fr) repeat(13, minmax(100px, 1fr)) minmax(64px, 0.75fr)"
+      : "minmax(240px, 2.4fr) repeat(13, minmax(118px, 1fr)) minmax(72px, 0.8fr)",
+    gap: compact ? 10 : 14,
     alignItems: "center",
     padding: compact ? "10px 12px" : "10px 18px",
   };
@@ -44,7 +48,8 @@ const stickyFirstColStyle = (bg: string): CSSProperties => ({
   zIndex: 2,
   background: bg,
   boxShadow: "4px 0 8px -4px rgba(15, 23, 42, 0.12)",
-  minWidth: 0,
+  minWidth: 200,
+  paddingRight: 8,
 });
 
 function riskPillStyle(risk: OutstandingTableRow["risk"]) {
@@ -64,40 +69,116 @@ function formatCell(value: string, currency: string): string {
   return `${currency} ${value}`;
 }
 
+/** Aging / all-docs filter for customer document drawer (party view). */
+export type OutstandingDocsBucket =
+  | "days_1_30"
+  | "days_31_60"
+  | "days_61_90"
+  | "days_90_180"
+  | "days_180_plus";
+
+export type OutstandingCustomerClickHandler = (
+  row: OutstandingTableRow,
+  bucket?: OutstandingDocsBucket | null,
+) => void;
+
 type AmountMetric = {
   label: string;
   value: string;
   highlight?: boolean;
+  /** When set (including null for all docs), amount is clickable in party view. */
+  docsBucket?: OutstandingDocsBucket | null;
 };
 
 function rowAmountMetrics(row: OutstandingTableRow, currency: string): AmountMetric[] {
   return [
     { label: "Credit Days", value: row.amounts.credit_days },
     { label: "Credit Limit", value: formatCell(row.amounts.credit_amount, currency) },
-    { label: "Outstanding", value: formatCell(row.amounts.outstanding, currency) },
+    {
+      label: "Outstanding",
+      value: formatCell(row.amounts.outstanding, currency),
+      docsBucket: null,
+    },
     { label: "Unadjusted Credit", value: formatCell(row.amounts.unadjust, currency) },
     { label: "Net Outstanding", value: formatCell(row.amounts.net_outstanding, currency) },
     { label: "Overdue", value: formatCell(row.amounts.overdue, currency) },
     { label: "DSO Days", value: row.amounts.dso_days },
-    { label: "1–30", value: formatCell(row.amounts.days1_30, currency) },
-    { label: "31–60", value: formatCell(row.amounts.days31_60, currency) },
+    {
+      label: "1–30",
+      value: formatCell(row.amounts.days1_30, currency),
+      docsBucket: "days_1_30",
+    },
+    {
+      label: "31–60",
+      value: formatCell(row.amounts.days31_60, currency),
+      docsBucket: "days_31_60",
+    },
     {
       label: "61–90",
       value: formatCell(row.amounts.days61_90, currency),
       highlight: row.highlight60Plus,
+      docsBucket: "days_61_90",
     },
     {
       label: "90–180",
       value: formatCell(row.amounts.days90_180, currency),
       highlight: row.highlight60Plus,
+      docsBucket: "days_90_180",
     },
     {
       label: "180+",
       value: formatCell(row.amounts.days180_plus, currency),
       highlight: row.highlight60Plus,
+      docsBucket: "days_180_plus",
     },
     { label: "Open lines", value: row.amounts.open_line_count },
   ];
+}
+
+const amountCellStyle = {
+  textAlign: "center" as const,
+  fontVariantNumeric: "tabular-nums" as const,
+};
+
+function DocsAmountText({
+  value,
+  isTotal,
+  highlight,
+  muted,
+  clickable,
+  onClick,
+}: {
+  value: string;
+  isTotal?: boolean;
+  highlight?: boolean;
+  /** Non-clickable aging style (muted ink). Outstanding stays full ink. */
+  muted?: boolean;
+  clickable?: boolean;
+  onClick?: () => void;
+}) {
+  if (clickable && onClick) {
+    return (
+      <Text
+        fz={12}
+        fw={highlight || isTotal ? 600 : 500}
+        c={LINK_BLUE}
+        style={{ ...amountCellStyle, cursor: "pointer" }}
+        onClick={onClick}
+      >
+        {value}
+      </Text>
+    );
+  }
+  return (
+    <Text
+      fz={12}
+      fw={highlight || isTotal ? 600 : muted ? 400 : 600}
+      c={highlight ? OST_BAD : muted && !isTotal ? OST_INK_3 : OST_INK}
+      style={amountCellStyle}
+    >
+      {value}
+    </Text>
+  );
 }
 
 function OutstandingTableMobileCard({
@@ -105,11 +186,13 @@ function OutstandingTableMobileCard({
   isTotal,
   firstColumnLabel,
   currency,
+  onCustomerClick,
 }: {
   row: OutstandingTableRow;
   isTotal?: boolean;
   firstColumnLabel: string;
   currency: string;
+  onCustomerClick?: OutstandingCustomerClickHandler;
 }) {
   if (row.isMoreFooter) {
     return (
@@ -189,9 +272,23 @@ function OutstandingTableMobileCard({
               </Text>
             </Box>
           ) : null}
-          <Text fz={12} fw={isTotal ? 600 : 500} c={OST_INK} mt={chipCity ? 4 : 0} lineClamp={2}>
-            {row.primaryLabel}
-          </Text>
+          {onCustomerClick && !isTotal && row.id ? (
+            <Text
+              fz={12}
+              fw={600}
+              c={LINK_BLUE}
+              mt={chipCity ? 4 : 0}
+              lineClamp={2}
+              style={{ cursor: "pointer" }}
+              onClick={() => onCustomerClick(row)}
+            >
+              {row.primaryLabel}
+            </Text>
+          ) : (
+            <Text fz={12} fw={isTotal ? 600 : 500} c={OST_INK} mt={chipCity ? 4 : 0} lineClamp={2}>
+              {row.primaryLabel}
+            </Text>
+          )}
           {row.subtitle ? (
             <Text fz={10.5} c={OST_INK_4} mt={4} lineClamp={3}>
               {row.subtitle}
@@ -238,22 +335,52 @@ function OutstandingTableMobileCard({
         ) : null}
       </Flex>
       <SimpleGrid cols={2} spacing={8} mt={10}>
-        {rowAmountMetrics(row, currency).map((metric) => (
-          <Box key={metric.label}>
-            <Text fz={10} fw={600} c={OST_INK_4} tt="uppercase" style={{ letterSpacing: "0.05em" }}>
-              {metric.label}
-            </Text>
-            <Text
-              fz={12}
-              fw={metric.highlight || isTotal ? 600 : 400}
-              c={metric.highlight ? OST_BAD : OST_INK}
-              mt={2}
-              style={{ fontVariantNumeric: "tabular-nums", wordBreak: "break-word" }}
-            >
-              {metric.value}
-            </Text>
-          </Box>
-        ))}
+        {rowAmountMetrics(row, currency).map((metric) => {
+          const canOpenDocs =
+            !!onCustomerClick &&
+            !isTotal &&
+            !!row.id &&
+            metric.docsBucket !== undefined;
+          return (
+            <Box key={metric.label}>
+              <Text
+                fz={10}
+                fw={600}
+                c={OST_INK_4}
+                tt="uppercase"
+                style={{ letterSpacing: "0.05em" }}
+              >
+                {metric.label}
+              </Text>
+              {canOpenDocs ? (
+                <Text
+                  fz={12}
+                  fw={metric.highlight || isTotal ? 600 : 500}
+                  c={LINK_BLUE}
+                  mt={2}
+                  style={{
+                    fontVariantNumeric: "tabular-nums",
+                    wordBreak: "break-word",
+                    cursor: "pointer",
+                  }}
+                  onClick={() => onCustomerClick(row, metric.docsBucket)}
+                >
+                  {metric.value}
+                </Text>
+              ) : (
+                <Text
+                  fz={12}
+                  fw={metric.highlight || isTotal ? 600 : 400}
+                  c={metric.highlight ? OST_BAD : OST_INK}
+                  mt={2}
+                  style={{ fontVariantNumeric: "tabular-nums", wordBreak: "break-word" }}
+                >
+                  {metric.value}
+                </Text>
+              )}
+            </Box>
+          );
+        })}
       </SimpleGrid>
     </Box>
   );
@@ -265,15 +392,18 @@ function OutstandingTableRowView({
   firstColumnLabel,
   currency,
   compact,
+  onCustomerClick,
 }: {
   row: OutstandingTableRow;
   isTotal?: boolean;
   firstColumnLabel: string;
   currency: string;
   compact: boolean;
+  onCustomerClick?: OutstandingCustomerClickHandler;
 }) {
   const rowGrid = tableRowGrid(compact);
   const rowBg = isTotal ? "#f8fafc" : OST_CARD_BG;
+  const canOpenDocs = !!onCustomerClick && !isTotal && !!row.id;
 
   if (row.isMoreFooter) {
     return (
@@ -353,11 +483,34 @@ function OutstandingTableRowView({
               {chipCity}
             </Box>
             {row.primaryLabel && row.primaryLabel !== chipCity ? (
-              <Text fz={12} fw={isTotal ? 600 : 500} c={OST_INK} mt={4}>
-                {row.primaryLabel}
-              </Text>
+              onCustomerClick && !isTotal && row.id ? (
+                <Text
+                  fz={12}
+                  fw={600}
+                  c={LINK_BLUE}
+                  mt={4}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => onCustomerClick(row)}
+                >
+                  {row.primaryLabel}
+                </Text>
+              ) : (
+                <Text fz={12} fw={isTotal ? 600 : 500} c={OST_INK} mt={4}>
+                  {row.primaryLabel}
+                </Text>
+              )
             ) : null}
           </Box>
+        ) : onCustomerClick && !isTotal && row.id ? (
+          <Text
+            fz={12}
+            fw={600}
+            c={LINK_BLUE}
+            style={{ cursor: "pointer" }}
+            onClick={() => onCustomerClick(row)}
+          >
+            {row.primaryLabel}
+          </Text>
         ) : (
           <Text fz={12} fw={isTotal ? 600 : 500} c={OST_INK}>
             {row.primaryLabel}
@@ -396,51 +549,67 @@ function OutstandingTableRowView({
       <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
         {formatCell(row.amounts.credit_amount, currency)}
       </Text>
-      <Text fz={12} fw={isTotal ? 600 : 600} c={OST_INK} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
-        {formatCell(row.amounts.outstanding, currency)}
-      </Text>
-      <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+      <DocsAmountText
+        value={formatCell(row.amounts.outstanding, currency)}
+        isTotal={isTotal}
+        clickable={canOpenDocs}
+        onClick={() => onCustomerClick?.(row, null)}
+      />
+      <Text fz={12} c={OST_INK_3} style={amountCellStyle}>
         {formatCell(row.amounts.unadjust, currency)}
       </Text>
-      <Text fz={12} fw={isTotal ? 600 : 500} c={OST_INK} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+      <Text
+        fz={12}
+        fw={isTotal ? 600 : 500}
+        c={OST_INK}
+        style={amountCellStyle}
+      >
         {formatCell(row.amounts.net_outstanding, currency)}
       </Text>
-      <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+      <Text fz={12} c={OST_INK_3} style={amountCellStyle}>
         {formatCell(row.amounts.overdue, currency)}
       </Text>
-      <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
+      <Text fz={12} c={OST_INK_3} style={amountCellStyle}>
         {row.amounts.dso_days}
       </Text>
-      <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
-        {formatCell(row.amounts.days1_30, currency)}
-      </Text>
-      <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
-        {formatCell(row.amounts.days31_60, currency)}
-      </Text>
-      <Text
-        fz={12}
-        fw={row.highlight60Plus ? 600 : 400}
-        c={row.highlight60Plus ? OST_BAD : OST_INK_3}
-        style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}
-      >
-        {formatCell(row.amounts.days61_90, currency)}
-      </Text>
-      <Text
-        fz={12}
-        fw={row.highlight60Plus ? 600 : 400}
-        c={row.highlight60Plus ? OST_BAD : OST_INK_3}
-        style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}
-      >
-        {formatCell(row.amounts.days90_180, currency)}
-      </Text>
-      <Text
-        fz={12}
-        fw={row.highlight60Plus ? 600 : 400}
-        c={row.highlight60Plus ? OST_BAD : OST_INK_3}
-        style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}
-      >
-        {formatCell(row.amounts.days180_plus, currency)}
-      </Text>
+      <DocsAmountText
+        value={formatCell(row.amounts.days1_30, currency)}
+        isTotal={isTotal}
+        muted
+        clickable={canOpenDocs}
+        onClick={() => onCustomerClick?.(row, "days_1_30")}
+      />
+      <DocsAmountText
+        value={formatCell(row.amounts.days31_60, currency)}
+        isTotal={isTotal}
+        muted
+        clickable={canOpenDocs}
+        onClick={() => onCustomerClick?.(row, "days_31_60")}
+      />
+      <DocsAmountText
+        value={formatCell(row.amounts.days61_90, currency)}
+        isTotal={isTotal}
+        muted
+        highlight={row.highlight60Plus}
+        clickable={canOpenDocs}
+        onClick={() => onCustomerClick?.(row, "days_61_90")}
+      />
+      <DocsAmountText
+        value={formatCell(row.amounts.days90_180, currency)}
+        isTotal={isTotal}
+        muted
+        highlight={row.highlight60Plus}
+        clickable={canOpenDocs}
+        onClick={() => onCustomerClick?.(row, "days_90_180")}
+      />
+      <DocsAmountText
+        value={formatCell(row.amounts.days180_plus, currency)}
+        isTotal={isTotal}
+        muted
+        highlight={row.highlight60Plus}
+        clickable={canOpenDocs}
+        onClick={() => onCustomerClick?.(row, "days_180_plus")}
+      />
       <Text fz={12} c={OST_INK_3} style={{ textAlign: "center", fontVariantNumeric: "tabular-nums" }}>
         {row.amounts.open_line_count}
       </Text>
@@ -491,6 +660,8 @@ type OutstandingTableProps = {
   pagination?: OutstandingTablePagination;
   /** When true, table sits inside a parent card (no extra outer border). */
   embedded?: boolean;
+  /** Party (customer) rows: open document breakdown drawer (optional aging bucket). */
+  onCustomerClick?: OutstandingCustomerClickHandler;
 };
 
 function OutstandingTablePaginationBar({
@@ -561,6 +732,7 @@ export function OutstandingTable({
   loading,
   pagination,
   embedded,
+  onCustomerClick,
 }: OutstandingTableProps) {
   const isMobile = useMediaQuery("(max-width: 48em)") ?? false;
   const isCompact = useMediaQuery("(max-width: 62em)") ?? false;
@@ -573,8 +745,10 @@ export function OutstandingTable({
     fontWeight: 600,
     color: OST_INK_4,
     textTransform: "uppercase" as const,
-    letterSpacing: "0.06em",
+    letterSpacing: "0.04em",
     whiteSpace: "nowrap" as const,
+    overflow: "hidden" as const,
+    textOverflow: "ellipsis" as const,
   };
 
   const tableBody = loading ? (
@@ -591,6 +765,7 @@ export function OutstandingTable({
           row={row}
           firstColumnLabel={partyLabel}
           currency={currency}
+          onCustomerClick={viewMode === "party" ? onCustomerClick : undefined}
         />
       ))}
       {section.moreFooter ? (
@@ -653,6 +828,7 @@ export function OutstandingTable({
           firstColumnLabel={partyLabel}
           currency={currency}
           compact={isCompact}
+          onCustomerClick={viewMode === "party" ? onCustomerClick : undefined}
         />
       ))}
       {section.moreFooter ? (
