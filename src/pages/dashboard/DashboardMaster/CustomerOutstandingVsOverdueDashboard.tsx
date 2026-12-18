@@ -1777,7 +1777,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         opened={drawerOpened}
         onClose={closeDrawer}
         position="right"
-        size="min(1000px, 96vw)"
+        size="min(1200px, 96vw)"
         padding={0}
         offset={8}
         radius="md"
@@ -1999,7 +1999,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                 highlightOnHover
                                 verticalSpacing={10}
                                 horizontalSpacing="md"
-                                miw={900}
+                                miw={1050}
                                 style={{ tableLayout: "fixed", width: "100%" }}
                               >
                                 <Table.Thead
@@ -2022,6 +2022,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                       "Age",
                                       "Type",
                                       "Branch",
+                                      "Original Doc Amount",
                                       "Outstanding",
                                       "Overdue",
                                     ].map((h) => (
@@ -2036,7 +2037,16 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                         fw={500}
                                         c="#94A3B8"
                                         tt="uppercase"
-                                        style={{ ...hdr, verticalAlign: "middle" }}
+                                        style={{
+                                          ...hdr,
+                                          verticalAlign: "middle",
+                                          minWidth:
+                                            h === "Original Doc Amount" ||
+                                            h === "Outstanding" ||
+                                            h === "Overdue"
+                                              ? 150
+                                              : undefined,
+                                        }}
                                       >
                                         {h}
                                       </Table.Th>
@@ -2086,7 +2096,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                 <Table.Tbody>
                                   {(drawerDocsResponse.data || []).length === 0 ? (
                                     <Table.Tr>
-                                      <Table.Td colSpan={8}>
+                                      <Table.Td colSpan={9}>
                                         <Text ta="center" py="sm" fz={13} fw={500} c="#64748B">
                                           No documents found
                                         </Text>
@@ -2167,6 +2177,16 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                         <Table.Td>
                                           <Text {...OSTD_TABLE_VALUE_TEXT}>
                                             {doc.location || doc.branch_code || "—"}
+                                          </Text>
+                                        </Table.Td>
+                                        <Table.Td ta="center">
+                                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                                            {formatAmountCell(
+                                              doc.original_doc_amount,
+                                              amountCountryCode,
+                                              docCurrency,
+                                              branchCountryCode
+                                            )}
                                           </Text>
                                         </Table.Td>
                                         <Table.Td ta="center">
