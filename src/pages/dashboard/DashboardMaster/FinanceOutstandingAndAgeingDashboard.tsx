@@ -11,6 +11,7 @@ import { AgeingSummaryBar } from "./financeOutstandingAgeing/components/AgeingSu
 import {
   CustomerDocsDrawer,
   type CustomerDocsDrawerTarget,
+  type FinanceDashboardReturnState,
   type FinanceDocsDrawerRestoreState,
 } from "./financeOutstandingAgeing/components/CustomerDocsDrawer";
 import { OutstandingPageHeader } from "./financeOutstandingAgeing/components/OutstandingPageHeader";
@@ -32,27 +33,39 @@ import type {
   OutstandingViewMode,
 } from "./financeOutstandingAgeing/financeOutstandingAgeingTypes";
 import { OST_PAGE_BG } from "./financeOutstandingAgeing/theme";
+import {
+  activeBranchCodeOf,
+  availableBranchesFromResponse,
+  outstandingBranchFilterOptions,
+  type BranchLike,
+} from "./outstandingListFilterOptions";
 
 const PAGE_LIMIT = 30;
 
-type FinanceRouteState = {
+type FinanceRouteState = FinanceDashboardReturnState & {
   restoreDocsDrawer?: FinanceDocsDrawerRestoreState | null;
-  viewMode?: OutstandingViewMode;
 };
 
 const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const routeState = (location.state || {}) as FinanceRouteState;
   const user = useAuthStore((state) => state.user);
   const company = user?.company?.company_name || "PENTAGON INDIA";
   const isAdmin = Boolean(user?.is_staff);
-  /** Non-admin finance scope is pinned to the active branch; admin uses country/company. */
-  const activeBranchCode = useMemo(() => {
-    if (isAdmin) return "";
-    const branch =
-      user?.branches?.find((b) => b.is_default) ?? user?.branches?.[0];
-    return (branch?.branch_code || "").trim().toUpperCase();
-  }, [isAdmin, user?.branches]);
+  const defaultBranchCode = useMemo(
+    () => (isAdmin ? "" : activeBranchCodeOf(user?.branches)),
+    [isAdmin, user?.branches],
+  );
+  const [apiBranches, setApiBranches] = useState<BranchLike[]>([]);
+  const branchOptions = useMemo(
+    () =>
+      outstandingBranchFilterOptions(
+        apiBranches.length ? apiBranches : user?.branches,
+        isAdmin,
+      ),
+    [apiBranches, isAdmin, user?.branches],
+  );
 
   const [data, setData] = useState<FinanceOutstandingAgeingData>(
     emptyFinanceOutstandingAgeing(),
@@ -61,13 +74,24 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [periodGranularity, setPeriodGranularity] = useState<PeriodGranularity>("month");
   const [filters, setFilters] = useState<OutstandingListFilters>({
-    location: "",
-    customer_name: "",
-    risk: "",
+    location: routeState.location?.trim() || "",
+    branch_code:
+      routeState.branch_code != null
+        ? String(routeState.branch_code).trim()
+        : defaultBranchCode,
+    trade: routeState.trade?.trim().toUpperCase() || "",
+    service: routeState.service?.trim().toUpperCase() || "",
+    customer_name: routeState.customer_name?.trim() || "",
+    risk: routeState.risk?.trim() || "",
   });
   const [partyType] = useState<OutstandingPartyType>("customer");
-  const [viewMode, setViewMode] = useState<OutstandingViewMode>("branch");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [viewMode, setViewMode] = useState<OutstandingViewMode>(
+    routeState.viewMode === "party" || routeState.restoreDocsDrawer ? "party" : "branch",
+  );
+  const [pageIndex, setPageIndex] = useState(() => {
+    const n = Number(routeState.listIndex);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  });
   const [docsTarget, setDocsTarget] = useState<CustomerDocsDrawerTarget | null>(null);
   const requestSeq = useRef(0);
   const restoredDocsDrawerKeyRef = useRef<string | null>(null);
@@ -78,7 +102,7 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
     commit: commitSearch,
   } = useDashboardChartSearch();
 
-  const listQueryKey = `${viewMode}|${filters.location}|${filters.customer_name}|${filters.risk}|${committedSearch}|${activeBranchCode}`;
+  const listQueryKey = `${viewMode}|${filters.location}|${filters.branch_code}|${filters.trade}|${filters.service}|${filters.customer_name}|${filters.risk}|${committedSearch}|${defaultBranchCode}`;
   const [appliedListQueryKey, setAppliedListQueryKey] = useState(listQueryKey);
   if (listQueryKey !== appliedListQueryKey) {
     setAppliedListQueryKey(listQueryKey);
@@ -86,6 +110,13 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   }
 
   const displayCurrencyMode = usePipelineReportCurrencyStore((state) => state.mode);
+
+  useEffect(() => {
+    if (isAdmin || !defaultBranchCode) return;
+    setFilters((prev) =>
+      prev.branch_code ? prev : { ...prev, branch_code: defaultBranchCode },
+    );
+  }, [defaultBranchCode, isAdmin]);
 
   /** Re-open docs drawer when returning from invoice / JV / receipt / etc. */
   useEffect(() => {
@@ -122,7 +153,9 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
       const body = await fetchOutstandingAgeing({
         company,
         branch: viewMode === "branch",
-        branch_code: activeBranchCode || undefined,
+        branch_code: filters.branch_code || undefined,
+        trade: filters.trade || undefined,
+        service: filters.service || undefined,
         index: pageIndex,
         limit: PAGE_LIMIT,
         ...(filters.location && { location: filters.location }),
@@ -131,6 +164,8 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
         ...(searchTerm && { search: searchTerm }),
       });
       if (seq !== requestSeq.current) return;
+      const nextBranches = availableBranchesFromResponse(body);
+      if (nextBranches.length) setApiBranches(nextBranches);
       setData((prev) => {
         const next = normalizeFinanceOutstandingAgeing(body, viewMode);
         const hasListOptions =
@@ -145,7 +180,7 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
       if (seq !== requestSeq.current) return;
       setData(emptyFinanceOutstandingAgeing());
       setLoadError(
-        isAdmin || activeBranchCode
+        isAdmin || filters.branch_code || defaultBranchCode
           ? "Unable to load outstanding & ageing data. Please refresh or try again later."
           : "Select an active branch to load finance outstanding & ageing.",
       );
@@ -153,13 +188,16 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
       if (seq === requestSeq.current) setLoading(false);
     }
   }, [
-    activeBranchCode,
+    defaultBranchCode,
     company,
     committedSearch,
     displayCurrencyMode,
+    filters.branch_code,
     filters.customer_name,
     filters.location,
     filters.risk,
+    filters.service,
+    filters.trade,
     isAdmin,
     pageIndex,
     viewMode,
@@ -176,9 +214,7 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   const customerOptions = data.filterOptions?.customers ?? [
     { value: "", label: "All customers" },
   ];
-  const locationOptions = data.filterOptions?.locations ?? [
-    { value: "", label: "All locations" },
-  ];
+  const locationOptions = branchOptions;
 
   const tablePagination = data.pagination
     ? {
@@ -305,7 +341,19 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
         opened={!!docsTarget}
         target={docsTarget}
         company={company}
-        branchCode={activeBranchCode}
+        branchCode={filters.branch_code}
+        trade={filters.trade}
+        service={filters.service}
+        returnFilters={{
+          location: filters.location || null,
+          branch_code: filters.branch_code,
+          trade: filters.trade || null,
+          service: filters.service || null,
+          customer_name: filters.customer_name || null,
+          risk: filters.risk || null,
+          listIndex: pageIndex,
+          viewMode,
+        }}
         onClose={() => setDocsTarget(null)}
         onBucketChange={(bucket) =>
           setDocsTarget((prev) => (prev ? { ...prev, bucket } : prev))

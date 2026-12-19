@@ -6,8 +6,10 @@ import { getDashboardDisplayCurrencyFields } from "../../../../utils/dashboardDi
 export type OutstandingAgeingRequest = {
   company: string;
   branch: boolean;
-  /** Non-admin: pin finance scope to active branch. Admin omits for country/company scope. */
+  /** Empty = admin country scope. Non-admin sends selected/active branch. */
   branch_code?: string | null;
+  trade?: string | null;
+  service?: string | null;
   index?: number;
   limit?: number;
   risk?: string | null;
@@ -36,6 +38,8 @@ export async function fetchOutstandingAgeing(
   if (params.branch_code?.trim()) {
     payload.branch_code = params.branch_code.trim().toUpperCase();
   }
+  if (params.trade?.trim()) payload.trade = params.trade.trim().toUpperCase();
+  if (params.service?.trim()) payload.service = params.service.trim().toUpperCase();
   if (params.risk?.trim()) payload.risk = params.risk.trim();
   if (params.location?.trim()) payload.location = params.location.trim();
   if (params.customer_name?.trim()) payload.customer_name = params.customer_name.trim();

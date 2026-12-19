@@ -64,12 +64,27 @@ export type FinanceDocsDrawerRestoreState = {
   drawerTitle?: string;
 };
 
+export type FinanceDashboardReturnState = {
+  restoreDocsDrawer: FinanceDocsDrawerRestoreState;
+  location?: string | null;
+  branch_code?: string | null;
+  trade?: string | null;
+  service?: string | null;
+  customer_name?: string | null;
+  risk?: string | null;
+  listIndex?: number;
+  viewMode?: "branch" | "party";
+};
+
 type CustomerDocsDrawerProps = {
   opened: boolean;
   target: CustomerDocsDrawerTarget | null;
   company: string;
-  /** Non-admin only — admin country scope omits branch pin. */
+  /** Empty = admin country scope. */
   branchCode?: string;
+  trade?: string;
+  service?: string;
+  returnFilters?: Omit<FinanceDashboardReturnState, "restoreDocsDrawer">;
   onClose: () => void;
   onBucketChange: (bucket: DocBucket | null) => void;
 };
@@ -115,7 +130,7 @@ function outstandingDocHasNavTarget(doc: CustomerOutstandingDocumentItem): boole
 async function openOutstandingDocument(
   navigate: NavigateFunction,
   doc: CustomerOutstandingDocumentItem,
-  returnToState?: { restoreDocsDrawer: FinanceDocsDrawerRestoreState },
+  returnToState?: FinanceDashboardReturnState,
 ): Promise<void> {
   const kind = (doc.kind || "").trim().toLowerCase();
   const returnOpts = {
@@ -246,6 +261,9 @@ export function CustomerDocsDrawer({
   target,
   company,
   branchCode,
+  trade,
+  service,
+  returnFilters,
   onClose,
   onBucketChange,
 }: CustomerDocsDrawerProps) {
@@ -284,6 +302,8 @@ export function CustomerDocsDrawer({
           ...(branchCode?.trim()
             ? { branch_code: branchCode.trim().toUpperCase() }
             : {}),
+          ...(trade?.trim() ? { trade: trade.trim().toUpperCase() } : {}),
+          ...(service?.trim() ? { service: service.trim().toUpperCase() } : {}),
           ...(target.bucket ? { bucket: target.bucket } : {}),
         });
         if (!cancelled) setResponse(data);
@@ -305,6 +325,8 @@ export function CustomerDocsDrawer({
     target?.bucket,
     company,
     branchCode,
+    trade,
+    service,
     index,
     displayCurrencyMode,
   ]);
@@ -683,7 +705,8 @@ export function CustomerDocsDrawer({
                                             type="button"
                                             onClick={() => {
                                               if (!target) return;
-                                              const returnToState = {
+                                              const returnToState: FinanceDashboardReturnState = {
+                                                ...returnFilters,
                                                 restoreDocsDrawer: {
                                                   customerCode: target.customerCode,
                                                   customerName: target.customerName,

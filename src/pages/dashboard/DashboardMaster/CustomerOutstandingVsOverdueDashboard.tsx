@@ -42,6 +42,15 @@ import { openFinanceDocument } from "../../accounts/invoices/financeDocumentNavi
 import PipelineReportCurrencySelect from "../PipelineReport/PipelineReportCurrencySelect";
 import { CustomerOutstandingSendEmailModal } from "./CustomerOutstandingSendEmailModal";
 import {
+  SERVICE_FILTER_OPTIONS,
+  TRADE_FILTER_OPTIONS,
+  FIT_CONTENT_SELECT_STYLE,
+  activeBranchCodeOf,
+  availableBranchesFromResponse,
+  outstandingBranchFilterOptions,
+  type BranchLike,
+} from "./outstandingListFilterOptions";
+import {
   formatUserDecimal,
   formatUserInteger,
   getDefaultBranchCountryCode,
@@ -99,6 +108,9 @@ type DocsDrawerRestoreState = {
 type RouteState = {
   company?: string | null;
   location?: string | null;
+  branch_code?: string | null;
+  trade?: string | null;
+  service?: string | null;
   salesman?: string | null;
   customer_name?: string | null;
   risk?: string | null;
@@ -420,6 +432,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   const isMobile = useMediaQuery("(max-width: 48em)");
   const routeState = (location.state || {}) as RouteState;
   const user = useAuthStore((state) => state.user);
+  const isAdmin = Boolean(user?.is_staff);
+  const defaultBranchCode = activeBranchCodeOf(user?.branches);
   const userCountryCode = user?.country?.country_code;
   const branchCountryCode = getDefaultBranchCountryCode(user?.branches);
   const branchCurrencyCode = getDefaultBranchCurrencyCode(user?.branches);
@@ -439,8 +453,17 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     useListFilterStore.getState().registry["dashboard:chart-search"]?.search?.trim() ||
     "";
 
+  const [apiBranches, setApiBranches] = useState<BranchLike[]>([]);
   const [filters, setFilters] = useState({
     location: routeState.location?.trim() || "",
+    branch_code:
+      routeState.branch_code != null
+        ? String(routeState.branch_code).trim().toUpperCase()
+        : isAdmin
+          ? ""
+          : defaultBranchCode,
+    trade: routeState.trade?.trim().toUpperCase() || "",
+    service: routeState.service?.trim().toUpperCase() || "",
     salesman: routeState.salesman?.trim() || "",
     // Dashboard chart search uses `search` only — do not mirror it into `customer_name`.
     customer_name:
@@ -562,6 +585,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
           salesperson: aggregateBySalespersonList,
         }),
         ...(filters.location && { location: filters.location }),
+        ...(filters.branch_code && { branch_code: filters.branch_code }),
+        ...(filters.trade && { trade: filters.trade }),
+        ...(filters.service && { service: filters.service }),
         ...(filters.salesman && { salesman: filters.salesman }),
         ...(!committedSearch?.trim() &&
           filters.customer_name && { customer_name: filters.customer_name }),
@@ -570,6 +596,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         ...(activeBucketFilter && { [activeBucketFilter]: true }),
       });
       if (seq !== requestSeq.current) return;
+      const nextBranches = availableBranchesFromResponse(data);
+      if (nextBranches.length) setApiBranches(nextBranches);
       setResponse(data);
     } catch (err) {
       if (seq !== requestSeq.current) return;
@@ -584,6 +612,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     showAggregateViewToggle,
     filters.customer_name,
     filters.location,
+    filters.branch_code,
+    filters.trade,
+    filters.service,
     filters.risk,
     filters.salesman,
     index,
@@ -746,6 +777,11 @@ export default function CustomerOutstandingVsOverdueDashboard() {
             index: drawerIndex,
             limit: PAGE_SIZE,
             ...(filters.location?.trim() ? { location: filters.location.trim() } : {}),
+            ...(filters.branch_code?.trim()
+              ? { branch_code: filters.branch_code.trim() }
+              : {}),
+            ...(filters.trade?.trim() ? { trade: filters.trade.trim() } : {}),
+            ...(filters.service?.trim() ? { service: filters.service.trim() } : {}),
             ...(drawerDetailMode.bucket ? { bucket: drawerDetailMode.bucket } : {}),
           });
           if (!cancelled) {
@@ -774,7 +810,17 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     company,
     displayCurrencyMode,
     filters.location,
+    filters.branch_code,
+    filters.trade,
+    filters.service,
   ]);
+
+  useEffect(() => {
+    if (isAdmin || !defaultBranchCode) return;
+    setFilters((prev) =>
+      prev.branch_code ? prev : { ...prev, branch_code: defaultBranchCode },
+    );
+  }, [defaultBranchCode, isAdmin]);
 
   useEffect(() => {
     void fetchData();
@@ -796,10 +842,14 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     ? !!drawerDocsResponse
     : !!drawerResponse;
 
-  const locationOptions = useMemo(() => {
-    const unique = Array.from(new Set(rows.map((r) => (r.location || "").trim()).filter(Boolean)));
-    return [{ value: "", label: "All locations" }, ...unique.map((v) => ({ value: v, label: v }))];
-  }, [rows]);
+  const branchOptions = useMemo(
+    () =>
+      outstandingBranchFilterOptions(
+        apiBranches.length ? apiBranches : user?.branches,
+        isAdmin,
+      ),
+    [apiBranches, isAdmin, user?.branches],
+  );
 
   const customerOptions = useMemo(() => {
     const unique = Array.from(
@@ -857,6 +907,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
       color: "#4A607A",
       fontWeight: 500,
       background: "#FFFFFF",
+      width: "auto",
+      minWidth: "max-content",
+      fieldSizing: "content",
     },
   } as const;
 
@@ -875,6 +928,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
       <Stack gap={10}>
         <ERPListToolbar
           bleed={false}
+          wrap={isMobile}
           leading={
             <Group gap={10} wrap="nowrap" style={{ minWidth: 0, paddingLeft: 10 }}>
               <ActionIcon
@@ -936,14 +990,15 @@ export default function CustomerOutstandingVsOverdueDashboard() {
             </Group>
           }
           actions={
-            <Box style={{ minWidth: isMobile ? 320 : 420, paddingRight: 10 }}>
-              <Group align="center" gap={8} wrap="wrap" style={{ width: "100%" }}>
+            <Box style={{ width: isMobile ? "100%" : "max-content", minWidth: 0, paddingRight: 10 }}>
+              <Group align="center" gap={8} wrap={isMobile ? "wrap" : "nowrap"} justify="flex-end" style={{ width: isMobile ? "100%" : "max-content" }}>
                 <Button
                   size="xs"
                   radius={6}
                   variant="filled"
                   style={{
-                    flex: isMobile ? "1 1 calc(50% - 4px)" : "1 1 120px",
+                    flex: isMobile ? "1 1 calc(50% - 4px)" : "0 0 auto",
+                    width: isMobile ? undefined : "max-content",
                     minWidth: isMobile ? 0 : undefined,
                   }}
                   styles={{
@@ -966,8 +1021,15 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                   data={customerOptions}
                   value={filters.customer_name}
                   onChange={(value) => setFilters((prev) => ({ ...prev, customer_name: value || "" }))}
-                  style={{ flex: isMobile ? "1 1 calc(50% - 4px)" : "1 1 170px", minWidth: isMobile ? 0 : 120 }}
-                  styles={selectInputStyles}
+                  style={
+                    isMobile
+                      ? { flex: "1 1 calc(50% - 4px)", minWidth: 0 }
+                      : { width: 260, minWidth: 240, flex: "0 0 260px" }
+                  }
+                  styles={{
+                    ...selectInputStyles,
+                    input: { ...selectInputStyles.input, width: "100%", minWidth: 0 },
+                  }}
                 />
                 <Select
                   size="xs"
@@ -980,24 +1042,48 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                   ]}
                   value={filters.risk}
                   onChange={(value) => setFilters((prev) => ({ ...prev, risk: value || "" }))}
-                  style={{ flex: isMobile ? "1 1 calc(50% - 4px)" : "1 1 130px", minWidth: isMobile ? 0 : 120 }}
+                  style={isMobile ? { flex: "1 1 calc(50% - 4px)", minWidth: 0 } : FIT_CONTENT_SELECT_STYLE}
                   styles={selectInputStyles}
                 />
                 
                 <Select
                   size="xs"
                   radius={6}
-                  data={locationOptions}
-                  value={filters.location}
-                  onChange={(value) => setFilters((prev) => ({ ...prev, location: value || "" }))}
-                  style={{ flex: isMobile ? "1 1 calc(50% - 4px)" : "1 1 160px", minWidth: isMobile ? 0 : 120 }}
+                  data={branchOptions}
+                  value={filters.branch_code}
+                  onChange={(value) =>
+                    setFilters((prev) => ({
+                      ...prev,
+                      branch_code: value || "",
+                      location: "",
+                    }))
+                  }
+                  style={isMobile ? { flex: "1 1 calc(50% - 4px)", minWidth: 0 } : FIT_CONTENT_SELECT_STYLE}
+                  styles={selectInputStyles}
+                />
+                <Select
+                  size="xs"
+                  radius={6}
+                  data={TRADE_FILTER_OPTIONS}
+                  value={filters.trade}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, trade: value || "" }))}
+                  style={isMobile ? { flex: "1 1 calc(50% - 4px)", minWidth: 0 } : FIT_CONTENT_SELECT_STYLE}
+                  styles={selectInputStyles}
+                />
+                <Select
+                  size="xs"
+                  radius={6}
+                  data={SERVICE_FILTER_OPTIONS}
+                  value={filters.service}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, service: value || "" }))}
+                  style={isMobile ? { flex: "1 1 calc(50% - 4px)", minWidth: 0 } : FIT_CONTENT_SELECT_STYLE}
                   styles={selectInputStyles}
                 />
                 <Box
                   style={{
-                    width: "clamp(200px, 20vw, 280px)",
-                    minWidth: 200,
-                    flexShrink: 0,
+                    width: isMobile ? "100%" : "max-content",
+                    minWidth: isMobile ? 0 : 200,
+                    flex: isMobile ? "1 1 100%" : "0 0 auto",
                   }}
                 >
                   <DashboardChartSearch
@@ -1054,7 +1140,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
           }}
         /> */}
 
-        <Group gap={8} wrap="nowrap" style={{ overflowX: "auto", paddingBottom: 2, paddingLeft: 10, paddingRight: 10 }}>
+        <Group gap={8} wrap="wrap" style={{ paddingBottom: 2, paddingLeft: 10, paddingRight: 10 }}>
           {bucketCards.map((card, idx) => {
             const bucketKey = summaryLabelToBucketFilterKey(card.label);
             const isActive = bucketKey !== null && activeBucketFilter === bucketKey;
@@ -2116,6 +2202,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                                 const returnToState: RouteState = {
                                                   company,
                                                   location: filters.location || null,
+                                                  branch_code: filters.branch_code,
+                                                  trade: filters.trade || null,
+                                                  service: filters.service || null,
                                                   salesman: filters.salesman || null,
                                                   customer_name: filters.customer_name || null,
                                                   risk: filters.risk || null,

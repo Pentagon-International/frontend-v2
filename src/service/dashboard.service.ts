@@ -254,11 +254,15 @@ export interface CustomerOutstandingVsOverdueResponse {
   total: number;
   index: number;
   limit: number;
+  available_branches?: { branch_code: string; branch_name: string }[];
 }
 
 export interface CustomerOutstandingVsOverdueFilters {
   company: string;
   location?: string;
+  branch_code?: string;
+  trade?: string;
+  service?: string;
   salesman?: string;
   customer_name?: string;
   risk?: string;
@@ -1017,6 +1021,8 @@ export interface CustomerOutstandingDocumentsFilters {
   customer_code: string;
   location?: string;
   branch_code?: string;
+  trade?: string;
+  service?: string;
   /** Finance dashboard: admin-like AR for the given branch only. */
   finance_scope?: boolean;
   /** Aging / overdue band; omit for all open documents. */
@@ -1043,6 +1049,8 @@ export const getCustomerOutstandingDocuments = async (
     };
     if (filters.location?.trim()) payload.location = filters.location.trim();
     if (filters.branch_code?.trim()) payload.branch_code = filters.branch_code.trim();
+    if (filters.trade?.trim()) payload.trade = filters.trade.trim().toUpperCase();
+    if (filters.service?.trim()) payload.service = filters.service.trim().toUpperCase();
     if (filters.finance_scope === true) payload.finance_scope = true;
     if (filters.bucket?.trim()) payload.bucket = filters.bucket.trim();
 
@@ -1090,6 +1098,15 @@ export const getCustomerOutstandingVsOverdueData = async (
       }
       if (filters.location && filters.location.trim()) {
         payload.location = filters.location.trim();
+      }
+      if (filters.branch_code && filters.branch_code.trim()) {
+        payload.branch_code = filters.branch_code.trim().toUpperCase();
+      }
+      if (filters.trade && filters.trade.trim()) {
+        payload.trade = filters.trade.trim().toUpperCase();
+      }
+      if (filters.service && filters.service.trim()) {
+        payload.service = filters.service.trim().toUpperCase();
       }
       if (filters.salesman && filters.salesman.trim()) {
         payload.salesman = filters.salesman.trim();
