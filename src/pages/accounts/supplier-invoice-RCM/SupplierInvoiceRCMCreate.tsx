@@ -90,6 +90,10 @@ import {
   isVietnamBranchFromUser,
   roundLocalMoneyToDecimals,
 } from "../../../utils/nonDecimalMoneyAmount";
+import {
+  truncateLocalAmountToTwoDecimals,
+  truncatedChargeLocalAmount,
+} from "../../../utils/supplierInvoiceChargeLocalRounding";
 import { getAmountNumberInputFormatProps } from "../../../utils/amountDisplayFormat";
 import { useAccountsDocumentCurrencyRoe } from "../../../hooks/useAccountsDocumentCurrencyRoe";
 import { navigateFinanceReturn } from "../invoices/financeDocumentNavigation";
@@ -1624,11 +1628,7 @@ export default function SupplierInvoiceCreate({
     const charges = form.values.charges_data;
     let changed = false;
     const next = charges.map((c) => {
-      const amount = c.amount ?? 0;
-      const roe = c.roe ?? 0;
-      // Keep full-precision local for sums; round only in UI / payload.
-      const raw = amount * roe;
-      const local = Number.isFinite(raw) ? raw : null;
+      const local = truncatedChargeLocalAmount(c.amount, c.roe);
       if (local !== (c.amount_in_local ?? null)) changed = true;
       return { ...c, amount_in_local: local };
     });
@@ -1668,7 +1668,9 @@ export default function SupplierInvoiceCreate({
     const charges = form.values.charges_data ?? [];
     const netLocal = round2(
       charges.reduce((acc, row) => {
-        const amt = parseNum(row.amount_in_local) ?? 0;
+        const amt =
+          truncateLocalAmountToTwoDecimals(parseNum(row.amount_in_local) ?? 0) ??
+          0;
         if (!amt) return acc;
         // Dr adds, Cr subtracts — difference of all Drs vs Crs
         return row.Dr_Cr === "Cr" ? acc - amt : acc + amt;
@@ -1983,6 +1985,9 @@ export default function SupplierInvoiceCreate({
   ) => {
     const isCreate = saveResponse?.id == null;
     const chargesPayload = values.charges_data.map((c) => {
+      const localAmount = isReversal
+        ? c.amount_in_local
+        : truncatedChargeLocalAmount(c.amount, c.roe);
       const taxCode = String(c.tax_code ?? "").trim();
       const base = {
         account_code: c.account_code || "",
@@ -1995,7 +2000,9 @@ export default function SupplierInvoiceCreate({
         currency_id: c.currency_id ?? null,
         roe: formatRoeForAccountsPayload(c.roe),
         amount: formatAmountToTwoDecimals(c.amount ?? 0),
-        amount_in_local: formatLocalAmount(c.amount_in_local ?? 0),
+        amount_in_local: formatLocalAmount(
+          truncateLocalAmountToTwoDecimals(localAmount ?? 0) ?? 0,
+        ),
         tax_code: taxCode,
         Dr_Cr: c.Dr_Cr,
       };

@@ -89,6 +89,10 @@ import {
   roundLocalMoneyToDecimals,
 } from "../../../utils/nonDecimalMoneyAmount";
 import { getAmountNumberInputFormatProps } from "../../../utils/amountDisplayFormat";
+import {
+  truncateLocalAmountToTwoDecimals,
+  truncatedChargeLocalAmount,
+} from "../../../utils/supplierInvoiceChargeLocalRounding";
 import { formatDateForUi } from "../../../utils/dateFormat";
 import useDateFormat from "../../../hooks/useDateFormat";
 import { navigateFinanceReturn } from "../invoices/financeDocumentNavigation";
@@ -352,16 +356,41 @@ function clampLocalAmount(value: number | null | undefined): number | null {
 }
 
 /**
- * Operational charge local amount: amount × ROE (full precision).
- * Round only for UI display (NumberInput decimalScale) or payload (formatLocalAmount)
- * so Approved = round(Σ raw locals) matches Inv/CRN = round(Σ currency × ROE).
+ * Operational charge local amount: amount × ROE, keeping the first two
+ * decimal places (484.2677 → 484.26). Round-off versus Inv/CRN is a
+ * separate charge entered by the user.
  */
 function computeChargeLocalAmount(
   amount: number | null | undefined,
   roe: number | null | undefined,
 ): number | null {
-  const raw = (amount ?? 0) * (roe ?? 0);
-  return Number.isFinite(raw) ? raw : null;
+  return truncatedChargeLocalAmount(amount, roe);
+}
+
+/** Approved Amount = |sum(Dr) − sum(Cr)| of truncated charge local amounts. */
+function computeApprovedAmountFromCharges(
+  charges: ChargeRow[],
+  options: { isIndiaUser: boolean },
+): number {
+  const hasVatBreakupRows = charges.some((row) =>
+    isSupplierVatBreakupRow(row),
+  );
+  const netLocal = round2(
+    charges.reduce((acc, row) => {
+      const amt =
+        truncateLocalAmountToTwoDecimals(
+          row.amount_in_local == null ? 0 : Number(row.amount_in_local),
+        ) ?? 0;
+      const tax =
+        !options.isIndiaUser && !hasVatBreakupRows
+          ? Number(row.igst ?? 0) || 0
+          : 0;
+      const total = amt + tax;
+      if (!total) return acc;
+      return row.Dr_Cr === "Cr" ? acc - total : acc + total;
+    }, 0),
+  );
+  return clampLocalAmount(Math.abs(netLocal)) ?? 0;
 }
 
 function toLocalAmount(
@@ -3175,6 +3204,8 @@ export default function SupplierInvoiceCreate({
   }, [invCrnCalcKey, showGstTax, applyVat, shouldSkipAmountAutoCalc]);
 
   // Auto-calc Approved Amount = |sum(Dr) − sum(Cr)| of charge local amounts.
+  // Always use the truncated line locals so Approved matches the charges total
+  // (e.g. 30,898.94), even on unposted edit where the API header still has 30,898.95.
   // India: do not add GST columns — Calculate GST appends SAC-wise ChargeMaster
   // rows whose local amounts already carry tax (adding columns would double-count).
   // Overseas: include same-row VAT (igst) until VAT ChargeMaster rows are appended.
@@ -3186,25 +3217,17 @@ export default function SupplierInvoiceCreate({
     )
     .join(",");
   useEffect(() => {
-    if (shouldSkipAmountAutoCalc()) return;
+    if (isReversal) return;
+    const statusUpper = String(
+      saveResponse?.status ?? form.values.status ?? "",
+    )
+      .trim()
+      .toUpperCase();
+    if (statusUpper === "POSTED") return;
     const charges = form.values.charges_data ?? [];
-    const hasVatBreakupRows = charges.some((row) =>
-      isSupplierVatBreakupRow(row),
-    );
-    const netLocal = round2(
-      charges.reduce((acc, row) => {
-        const amt = parseNum(row.amount_in_local) ?? 0;
-        // Overseas only: VAT lives on charge.igst before VAT rows exist.
-        const tax =
-          !isIndiaUser && !hasVatBreakupRows ? (parseNum(row.igst) ?? 0) : 0;
-        const total = amt + tax;
-        if (!total) return acc;
-        // Dr adds, Cr subtracts — difference of all Drs vs Crs
-        return row.Dr_Cr === "Cr" ? acc - total : acc + total;
-      }, 0),
-    );
-    // Absolute difference so approved stays non-negative for INV and CRN
-    const nextApproved = clampLocalAmount(Math.abs(netLocal));
+    const nextApproved = computeApprovedAmountFromCharges(charges, {
+      isIndiaUser,
+    });
     if (nextApproved !== (form.values.approved_amount ?? null)) {
       form.setFieldValue("approved_amount", nextApproved);
     }
@@ -3219,8 +3242,12 @@ export default function SupplierInvoiceCreate({
   }, [
     chargesNetKey,
     form.values.Inv_crn_amount,
-    shouldSkipAmountAutoCalc,
+    form.values.approved_amount,
+    form.values.difference_amount,
+    form.values.status,
+    saveResponse?.status,
     isIndiaUser,
+    isReversal,
   ]);
 
   // Charges footer totals — same layout as invoice / payment request.
@@ -3253,7 +3280,8 @@ export default function SupplierInvoiceCreate({
 
     for (const row of charges) {
       const signed = signedByDrCr(
-        parseNum(row.amount_in_local) ?? 0,
+        truncateLocalAmountToTwoDecimals(parseNum(row.amount_in_local) ?? 0) ??
+          0,
         row.Dr_Cr,
         netDirection,
       );
@@ -3503,8 +3531,28 @@ export default function SupplierInvoiceCreate({
       igst_amount:
         data.igst_amount != null ? parseFloat(String(data.igst_amount)) : null,
       Inv_crn_amount: toLocalAmount(data.Inv_crn_amount),
-      approved_amount: toLocalAmount(data.approved_amount),
-      difference_amount: toLocalAmount(data.difference_amount),
+      approved_amount: (() => {
+        const statusUpper = String(data.status ?? "UNPOSTED")
+          .trim()
+          .toUpperCase();
+        if (isReversal || statusUpper === "POSTED") {
+          return toLocalAmount(data.approved_amount);
+        }
+        return computeApprovedAmountFromCharges(mappedCharges, { isIndiaUser });
+      })(),
+      difference_amount: (() => {
+        const statusUpper = String(data.status ?? "UNPOSTED")
+          .trim()
+          .toUpperCase();
+        if (isReversal || statusUpper === "POSTED") {
+          return toLocalAmount(data.difference_amount);
+        }
+        const inv = toLocalAmount(data.Inv_crn_amount) ?? 0;
+        const approved = computeApprovedAmountFromCharges(mappedCharges, {
+          isIndiaUser,
+        });
+        return clampLocalAmount(round2(inv - approved));
+      })(),
       status: (runForReversalCreate
         ? "UNPOSTED"
         : (data.status ?? "UNPOSTED")) as string,
@@ -3934,7 +3982,9 @@ export default function SupplierInvoiceCreate({
         currency_id: c.currency_id ?? null,
         roe: formatRoeForAccountsPayload(c.roe),
         amount: formatAmountToTwoDecimals(c.amount ?? 0),
-        amount_in_local: formatLocalAmount(syncedLocal ?? 0),
+        amount_in_local: formatLocalAmount(
+          truncateLocalAmountToTwoDecimals(syncedLocal ?? 0) ?? 0,
+        ),
         // String FK write field: "" clears SAC; backend maps blank → null.
         tax_code: taxCode,
         Dr_Cr: c.Dr_Cr,
@@ -4020,8 +4070,31 @@ export default function SupplierInvoiceCreate({
             ? formatGstAmountToTwoDecimals(values.igst_amount)
             : formatAmountToTwoDecimals(values.igst_amount),
       Inv_crn_amount: formatLocalAmount(values.Inv_crn_amount ?? 0),
-      approved_amount: formatLocalAmount(values.approved_amount ?? 0),
-      difference_amount: formatLocalAmount(values.difference_amount ?? 0),
+      approved_amount: formatLocalAmount(
+        isReversal ||
+          String(values.status ?? "")
+            .trim()
+            .toUpperCase() === "POSTED"
+          ? (values.approved_amount ?? 0)
+          : computeApprovedAmountFromCharges(values.charges_data ?? [], {
+              isIndiaUser,
+            }),
+      ),
+      difference_amount: formatLocalAmount(
+        isReversal ||
+          String(values.status ?? "")
+            .trim()
+            .toUpperCase() === "POSTED"
+          ? (values.difference_amount ?? 0)
+          : (clampLocalAmount(
+              round2(
+                (values.Inv_crn_amount ?? 0) -
+                  computeApprovedAmountFromCharges(values.charges_data ?? [], {
+                    isIndiaUser,
+                  }),
+              ),
+            ) ?? 0),
+      ),
       due_date: values.due_date
         ? formatDDMMYYYY(new Date(values.due_date))
         : "",
@@ -4175,8 +4248,28 @@ export default function SupplierInvoiceCreate({
       igst_amount:
         data.igst_amount != null ? parseFloat(String(data.igst_amount)) : null,
       Inv_crn_amount: toLocalAmount(data.Inv_crn_amount),
-      approved_amount: toLocalAmount(data.approved_amount),
-      difference_amount: toLocalAmount(data.difference_amount),
+      approved_amount: (() => {
+        const statusUpper = String(data.status ?? "UNPOSTED")
+          .trim()
+          .toUpperCase();
+        if (isReversal || statusUpper === "POSTED") {
+          return toLocalAmount(data.approved_amount);
+        }
+        return computeApprovedAmountFromCharges(mappedCharges, { isIndiaUser });
+      })(),
+      difference_amount: (() => {
+        const statusUpper = String(data.status ?? "UNPOSTED")
+          .trim()
+          .toUpperCase();
+        if (isReversal || statusUpper === "POSTED") {
+          return toLocalAmount(data.difference_amount);
+        }
+        const inv = toLocalAmount(data.Inv_crn_amount) ?? 0;
+        const approved = computeApprovedAmountFromCharges(mappedCharges, {
+          isIndiaUser,
+        });
+        return clampLocalAmount(round2(inv - approved));
+      })(),
       status: (data.status ?? "UNPOSTED") as string,
       Dr_Cr:
         String(data.Dr_Cr ?? "").trim() !== ""
