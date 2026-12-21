@@ -6,9 +6,17 @@ import PipelineReportCurrencySelect from "../../../PipelineReport/PipelineReport
 import type { FinanceOutstandingAgeingData } from "../financeOutstandingAgeingTypes";
 import { OST_INK, OST_INK_3 } from "../theme";
 import type { PeriodGranularity } from "../../collectionTargetVsPerformance/components/PeriodPillGroup";
+import {
+  FIT_CONTENT_SELECT_STYLE,
+  SERVICE_FILTER_OPTIONS,
+  TRADE_FILTER_OPTIONS,
+} from "../../outstandingListFilterOptions";
 
 export type OutstandingListFilters = {
   location: string;
+  branch_code: string;
+  trade: string;
+  service: string;
   customer_name: string;
   risk: string;
 };
@@ -38,6 +46,9 @@ const selectInputStyles = {
     color: "#4A607A",
     fontWeight: 500,
     background: "#FFFFFF",
+    width: "auto",
+    minWidth: "max-content",
+    fieldSizing: "content",
   },
 } as const;
 
@@ -59,7 +70,7 @@ export function OutstandingPageHeader({
       justify="space-between"
       align="flex-start"
       gap="md"
-      wrap={isMobile ? "wrap" : "nowrap"}
+      wrap="wrap"
       mb="lg"
     >
       {/* Title stays on the controls row; subtitle wraps under the heading only. */}
@@ -88,14 +99,14 @@ export function OutstandingPageHeader({
 
       <Flex
         gap={8}
-        wrap={isMobile ? "wrap" : "nowrap"}
+        wrap="wrap"
         justify={isMobile ? "stretch" : "flex-end"}
         align="center"
         direction={isMobile ? "column" : "row"}
         style={{
           width: isMobile ? "100%" : undefined,
-          flex: isMobile ? "1 1 auto" : "0 0 auto",
-          flexShrink: 0,
+          flex: isMobile ? "1 1 auto" : "1 1 420px",
+          flexShrink: 1,
           minWidth: 0,
         }}
       >
@@ -147,30 +158,46 @@ export function OutstandingPageHeader({
           ]}
           value={filters.risk}
           onChange={(value) => onFiltersChange((prev) => ({ ...prev, risk: value || "" }))}
-          style={{
-            flex: isMobile ? "1 1 auto" : "0 0 120px",
-            width: isMobile ? "100%" : 120,
-            minWidth: isMobile ? 0 : 120,
-          }}
+          style={isMobile ? { width: "100%" } : FIT_CONTENT_SELECT_STYLE}
           styles={selectInputStyles}
         />
         <Select
           size="xs"
           radius={6}
           data={locationOptions}
-          value={filters.location}
-          onChange={(value) => onFiltersChange((prev) => ({ ...prev, location: value || "" }))}
-          style={{
-            flex: isMobile ? "1 1 auto" : "0 0 140px",
-            width: isMobile ? "100%" : 140,
-            minWidth: isMobile ? 0 : 140,
-          }}
+          value={filters.branch_code}
+          onChange={(value) =>
+            onFiltersChange((prev) => ({
+              ...prev,
+              branch_code: value || "",
+              location: "",
+            }))
+          }
+          style={isMobile ? { width: "100%" } : FIT_CONTENT_SELECT_STYLE}
+          styles={selectInputStyles}
+        />
+        <Select
+          size="xs"
+          radius={6}
+          data={TRADE_FILTER_OPTIONS}
+          value={filters.trade}
+          onChange={(value) => onFiltersChange((prev) => ({ ...prev, trade: value || "" }))}
+          style={isMobile ? { width: "100%" } : FIT_CONTENT_SELECT_STYLE}
+          styles={selectInputStyles}
+        />
+        <Select
+          size="xs"
+          radius={6}
+          data={SERVICE_FILTER_OPTIONS}
+          value={filters.service}
+          onChange={(value) => onFiltersChange((prev) => ({ ...prev, service: value || "" }))}
+          style={isMobile ? { width: "100%" } : FIT_CONTENT_SELECT_STYLE}
           styles={selectInputStyles}
         />
         <Box
           w={isMobile ? "100%" : undefined}
           style={{
-            width: isMobile ? "100%" : 220,
+            width: isMobile ? "100%" : "max-content",
             minWidth: isMobile ? 0 : 200,
             maxWidth: "100%",
             flex: isMobile ? "1 1 auto" : "0 0 auto",

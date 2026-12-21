@@ -21,6 +21,8 @@ export interface ERPListToolbarProps {
    * @default true
    */
   bleed?: boolean;
+  /** Allow the strip to wrap so dashboard filters stay fully visible. */
+  wrap?: boolean;
 }
 
 /**
@@ -33,6 +35,7 @@ export function ERPListToolbar({
   actions,
   theme = DEFAULT_ERP_LIST_THEME,
   bleed = true,
+  wrap = false,
 }: ERPListToolbarProps) {
   return (
     <Box
@@ -47,9 +50,9 @@ export function ERPListToolbar({
         <Flex
           align="center"
           gap={24}
-          wrap="nowrap"
+          wrap={wrap ? "wrap" : "nowrap"}
           style={{
-            overflowX: "auto",
+            overflowX: wrap ? "visible" : "auto",
             minHeight: 40,
             scrollbarWidth: "thin",
             WebkitOverflowScrolling: "touch",
@@ -78,8 +81,8 @@ export function ERPListToolbar({
           <Flex
             align="center"
             gap={8}
-            wrap="nowrap"
-            style={{ marginLeft: "auto", flexShrink: 0 }}
+            wrap={wrap ? "wrap" : "nowrap"}
+            style={{ marginLeft: "auto", flexShrink: wrap ? 1 : 0, minWidth: 0 }}
           >
             {actions}
           </Flex>
