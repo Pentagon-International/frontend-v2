@@ -11,14 +11,21 @@ import {
   Group,
   Loader,
   Menu,
+  Modal,
+  Stack,
   Table,
   Text,
 } from "@mantine/core";
 import {
+  IconChevronDown,
+  IconChevronRight,
   IconDotsVertical,
   IconDownload,
+  IconFileSpreadsheet,
+  IconFileTypePdf,
   IconSearch,
   IconTrash,
+  IconX,
 } from "@tabler/icons-react";
 import { useNavigate, useLocation } from "react-router-dom";
 import EditPageHeadingRow from "../../../components/EditPageHeadingRow";
@@ -1390,16 +1397,30 @@ export default function DocumentAllocation() {
     }
   };
 
-  const handleDownloadSetoffDetails = async () => {
+  // Pdf: open the setoff PDF in a preview modal (same as receipt/payment),
+  // with a Download button inside the preview.
+  const [setoffPreviewOpen, setSetoffPreviewOpen] = useState(false);
+  const [setoffPdfBlob, setSetoffPdfBlob] = useState<string | null>(null);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+
+  const setoffAllocationNo =
+    savedHeader?.allocation_no ||
+    (savedHeader?.id != null
+      ? `ALC-${String(savedHeader.id).padStart(6, "0")}`
+      : "");
+
+  const handleSetoffPreview = async () => {
     const allocationId = savedHeader?.id;
     if (allocationId == null) {
       ToastNotification({
         type: "error",
-        message: "Save the allocation first before downloading setoff details.",
+        message: "Save the allocation first before previewing setoff details.",
       });
       return;
     }
 
+    setSetoffPreviewOpen(true);
+    setSetoffPdfBlob(null);
     setIsDownloadingSetoffPdf(true);
     try {
       const token = useAuthStore.getState().accessToken;
@@ -1417,29 +1438,86 @@ export default function DocumentAllocation() {
       if (!(blob instanceof Blob) || blob.size === 0) {
         throw new Error("Empty PDF response");
       }
-
-      const allocationNo =
-        savedHeader?.allocation_no ||
-        `ALC-${String(allocationId).padStart(6, "0")}`;
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `Setoff-Details-${allocationNo}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      setSetoffPdfBlob(window.URL.createObjectURL(blob));
     } catch (error) {
-      console.error("Setoff details PDF download error:", error);
+      console.error("Setoff details PDF preview error:", error);
       ToastNotification({
         type: "error",
         message: getServerErrorMessage(
           error,
-          "Failed to download setoff details PDF.",
+          "Failed to load setoff details PDF preview.",
         ),
       });
+      setSetoffPreviewOpen(false);
     } finally {
       setIsDownloadingSetoffPdf(false);
+    }
+  };
+
+  const handleCloseSetoffPreview = () => {
+    setSetoffPreviewOpen(false);
+    if (setoffPdfBlob) {
+      window.URL.revokeObjectURL(setoffPdfBlob);
+    }
+    setSetoffPdfBlob(null);
+  };
+
+  const handleDownloadSetoffPdf = () => {
+    if (!setoffPdfBlob) return;
+    const link = document.createElement("a");
+    link.href = setoffPdfBlob;
+    link.download = `Setoff-Details-${setoffAllocationNo || "draft"}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  // Csv download: the backend /csv/ endpoint returns the allocation laid out like
+  // the PDF as an Excel workbook (.xlsx), same as the trial balance export.
+  const handleDownloadSetoffCsv = async () => {
+    const docId = savedHeader?.id;
+    if (docId == null) {
+      ToastNotification({
+        type: "error",
+        message: "Save the allocation first before downloading.",
+      });
+      return;
+    }
+    try {
+      const token = useAuthStore.getState().accessToken;
+      const response = await fetch(`${URL.base}${URL.outstandingAllocationDocuments}${docId}/csv/`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      if (!(blob instanceof Blob) || blob.size === 0) {
+        throw new Error("Empty CSV response");
+      }
+      // const contentType = response.headers.get("Content-Type") || "";
+      // const extension = contentType.includes("spreadsheetml") ? "xlsx" : "csv";
+      const extension =  "csv";
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      const docNo = setoffAllocationNo || docId;
+      const fileName =
+        match?.[1] || `setoff_${String(docNo).replace(/\//g, "_")}.${extension}`;
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(objectUrl);
+    } catch (err) {
+      console.error("Setoff details CSV download error:", err);
+      ToastNotification({
+        type: "error",
+        message: "Failed to download allocation CSV.",
+      });
     }
   };
 
@@ -1921,6 +1999,7 @@ export default function DocumentAllocation() {
                           shadow="sm"
                           radius="md"
                           width={220}
+                          onClose={() => setDownloadMenuOpen(false)}
                         >
                           <Menu.Target>
                             <ActionIcon
@@ -1934,13 +2013,40 @@ export default function DocumentAllocation() {
                             </ActionIcon>
                           </Menu.Target>
                           <Menu.Dropdown>
+                            {/* Mantine 7 has no Menu.Sub, so the submenu opens inline under the item. */}
                             <Menu.Item
                               leftSection={<IconDownload size={16} />}
-                              disabled={isDownloadingSetoffPdf}
-                              onClick={() => void handleDownloadSetoffDetails()}
+                              rightSection={
+                                downloadMenuOpen ? (
+                                  <IconChevronDown size={14} />
+                                ) : (
+                                  <IconChevronRight size={14} />
+                                )
+                              }
+                              closeMenuOnClick={false}
+                              onClick={() => setDownloadMenuOpen((open) => !open)}
                             >
                               Download Setoff Details
                             </Menu.Item>
+                            {downloadMenuOpen && (
+                              <>
+                                <Menu.Item
+                                  pl={36}
+                                  leftSection={<IconFileTypePdf size={16} />}
+                                  disabled={isDownloadingSetoffPdf}
+                                  onClick={() => void handleSetoffPreview()}
+                                >
+                                  Pdf
+                                </Menu.Item>
+                                <Menu.Item
+                                  pl={36}
+                                  leftSection={<IconFileSpreadsheet size={16} />}
+                                  onClick={() => void handleDownloadSetoffCsv()}
+                                >
+                                  Csv
+                                </Menu.Item>
+                              </>
+                            )}
                           </Menu.Dropdown>
                         </Menu>
                       </Group>
@@ -2529,6 +2635,69 @@ export default function DocumentAllocation() {
         </Flex>
       </Box>
       {documentNavUi}
+
+      <Modal
+        opened={setoffPreviewOpen}
+        onClose={handleCloseSetoffPreview}
+        title={`Setoff Details - ${setoffAllocationNo}`}
+        centered
+        size="95%"
+        overlayProps={{
+          backgroundOpacity: 0.55,
+          blur: 3,
+        }}
+        styles={{
+          content: {
+            minHeight: "90vh",
+            maxWidth: "1200px",
+          },
+          body: {
+            padding: 0,
+            height: "100%",
+          },
+        }}
+      >
+        <Stack h="82vh">
+          {setoffPdfBlob ? (
+            <>
+              <iframe
+                src={setoffPdfBlob}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  border: "none",
+                  borderRadius: "8px",
+                }}
+                title="Setoff Details PDF Preview"
+              />
+              <Group
+                justify="flex-end"
+                p="md"
+                style={{ borderTop: "1px solid #e9ecef" }}
+              >
+                <Button
+                  variant="outline"
+                  onClick={handleCloseSetoffPreview}
+                  leftSection={<IconX size={16} />}
+                >
+                  Close
+                </Button>
+                <Button
+                  onClick={handleDownloadSetoffPdf}
+                  leftSection={<IconDownload size={16} />}
+                  color="#105476"
+                >
+                  Download
+                </Button>
+              </Group>
+            </>
+          ) : (
+            <Center h="100%">
+              <Loader />
+            </Center>
+          )}
+        </Stack>
+      </Modal>
     </Box>
   );
 }

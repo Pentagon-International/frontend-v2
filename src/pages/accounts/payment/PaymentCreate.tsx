@@ -22,6 +22,9 @@ import { useForm } from "@mantine/form";
 import {
   IconArrowLeft,
   IconChevronRight,
+  IconChevronDown,
+  IconFileSpreadsheet,
+  IconFileTypePdf,
   IconPlus,
   IconTrash,
   IconFileInvoice,
@@ -2872,6 +2875,57 @@ export default function PaymentCreate({
     document.body.removeChild(link);
   };
 
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+
+  // Csv download: the backend /csv/ endpoint returns the payment laid out like
+  // the PDF as an Excel workbook (.xlsx), same as the trial balance export.
+  const handleDownloadPaymentCsv = async () => {
+    const docId = saveResponse?.id;
+    if (docId == null || docId === "") {
+      ToastNotification({
+        type: "error",
+        message: "Save the payment first before downloading.",
+      });
+      return;
+    }
+    try {
+      const token = useAuthStore.getState().accessToken;
+      const response = await fetch(`${URL.base}${URL.payment}${docId}/csv/`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const blob = await response.blob();
+      if (!(blob instanceof Blob) || blob.size === 0) {
+        throw new Error("Empty CSV response");
+      }
+      //const contentType = response.headers.get("Content-Type") || "";
+      //const extension = contentType.includes("spreadsheetml") ? "xlsx" : "csv";
+      const extension = "csv";
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      const docNo = saveResponse?.payment_no || saveResponse?.document_no || docId;
+      const fileName =
+        match?.[1] || `payment_${String(docNo).replace(/\//g, "_")}.${extension}`;
+      const objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(objectUrl);
+    } catch (err) {
+      console.error("Payment CSV download error:", err);
+      ToastNotification({
+        type: "error",
+        message: "Failed to download payment CSV.",
+      });
+    }
+  };
+
   const statusUpper = String(saveResponse?.status ?? "").toUpperCase();
   const reversalStatusUpper = String(
     reversePaymentSaveResponse?.status ?? "",
@@ -3108,7 +3162,13 @@ export default function PaymentCreate({
             (_isReversal &&
               (reversePaymentSaveResponse ||
                 (isReversalEditOrView && paymentFromState))) ? (
-              <Menu withinPortal position="bottom-end" shadow="sm" radius="md">
+              <Menu
+                withinPortal
+                position="bottom-end"
+                shadow="sm"
+                radius="md"
+                onClose={() => setDownloadMenuOpen(false)}
+              >
                 <Menu.Target>
                   <ActionIcon variant="light" color="#105476" size="lg">
                     <IconDotsVertical size={18} />
@@ -3116,12 +3176,41 @@ export default function PaymentCreate({
                 </Menu.Target>
                 <Menu.Dropdown>
                   {saveResponse?.id && !_isReversal && (
-                    <Menu.Item
-                      leftSection={<IconDownload size={16} />}
-                      onClick={handlePaymentPreview}
-                    >
-                      Download Payment
-                    </Menu.Item>
+                    <>
+                      {/* Mantine 7 has no Menu.Sub, so the submenu opens inline under the item. */}
+                      <Menu.Item
+                        leftSection={<IconDownload size={16} />}
+                        rightSection={
+                          downloadMenuOpen ? (
+                            <IconChevronDown size={14} />
+                          ) : (
+                            <IconChevronRight size={14} />
+                          )
+                        }
+                        closeMenuOnClick={false}
+                        onClick={() => setDownloadMenuOpen((open) => !open)}
+                      >
+                        Download Payment
+                      </Menu.Item>
+                      {downloadMenuOpen && (
+                        <>
+                          <Menu.Item
+                            pl={36}
+                            leftSection={<IconFileTypePdf size={16} />}
+                            onClick={handlePaymentPreview}
+                          >
+                            Pdf
+                          </Menu.Item>
+                          <Menu.Item
+                            pl={36}
+                            leftSection={<IconFileSpreadsheet size={16} />}
+                            onClick={() => void handleDownloadPaymentCsv()}
+                          >
+                            Csv
+                          </Menu.Item>
+                        </>
+                      )}
+                    </>
                   )}
                   <Menu.Item
                     leftSection={<IconListDetails size={16} />}
