@@ -1,8 +1,8 @@
 /**
- * Supplier-invoice operational local amounts keep the first two decimal
- * places of amount × ROE (truncate, do not round). Example: 484.2677 → 484.26.
- * Any leftover difference versus Inv/CRN is entered by the user as a
- * separate round-off charge.
+ * Operational local amounts keep the first two decimal places of
+ * amount × ROE (truncate, do not round). Example: 484.2677 → 484.26.
+ * Any leftover difference is entered by the user as a separate
+ * sundry / round-off charge row.
  */
 
 import {

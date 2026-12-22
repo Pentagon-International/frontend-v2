@@ -941,8 +941,17 @@ function shouldPreserveChargeLocalAmount(row: {
   return isSupplierVatBreakupRow(row) || isSupplierGstChargeRow(row);
 }
 
+function hasStoredChargeLocalAmount(
+  value: number | null | undefined,
+): boolean {
+  return value != null && Number.isFinite(Number(value)) && Number(value) !== 0;
+}
+
 function withSyncedChargeLocalAmount<T extends ChargeRow>(row: T): T {
   if (shouldPreserveChargeLocalAmount(row)) return row;
+  // Keep API / PRQ / grid locals (e.g. 2,130.75). Truncate amount × ROE only
+  // when local is missing or a stale zero.
+  if (hasStoredChargeLocalAmount(row.amount_in_local)) return row;
   const local = computeChargeLocalAmount(row.amount, row.roe);
   if (local === (row.amount_in_local ?? null)) return row;
   return { ...row, amount_in_local: local };
@@ -2924,7 +2933,9 @@ export default function SupplierInvoiceCreate({
       if (shouldPreserveChargeLocalAmount(c)) {
         return c;
       }
-      const local = computeChargeLocalAmount(c.amount, c.roe);
+      const local = hasStoredChargeLocalAmount(c.amount_in_local)
+        ? c.amount_in_local
+        : computeChargeLocalAmount(c.amount, c.roe);
       if (!isIndiaUser) {
         const vat = applyVat
           ? calcChargeVatAmount(local, c.igst_rate)
@@ -2949,7 +2960,7 @@ export default function SupplierInvoiceCreate({
         }
         return { ...c, amount_in_local: local, ...EMPTY_SAME_ROW_GST };
       }
-      // India: sync local only. Clear same-row GST when SAC removed; otherwise
+      // India: keep stored local. Clear same-row GST when SAC removed; otherwise
       // keep values set by Calculate GST (do not live-recompute from rates).
       const sac = String(c.tax_code ?? "").trim();
       if (!sac) {
@@ -3204,8 +3215,8 @@ export default function SupplierInvoiceCreate({
   }, [invCrnCalcKey, showGstTax, applyVat, shouldSkipAmountAutoCalc]);
 
   // Auto-calc Approved Amount = |sum(Dr) − sum(Cr)| of charge local amounts.
-  // Always use the truncated line locals so Approved matches the charges total
-  // (e.g. 30,898.94), even on unposted edit where the API header still has 30,898.95.
+  // Always use the grid line locals so Approved matches the charges total
+  // (e.g. 85,328.46), even on unposted edit where the API header still has 85,328.47.
   // India: do not add GST columns — Calculate GST appends SAC-wise ChargeMaster
   // rows whose local amounts already carry tax (adding columns would double-count).
   // Overseas: include same-row VAT (igst) until VAT ChargeMaster rows are appended.
@@ -3958,7 +3969,9 @@ export default function SupplierInvoiceCreate({
       // Last-line defense for normal create/edit: never submit a stale zero
       // local when amount × ROE is non-zero.
       const syncedLocal =
-        isReversal || shouldPreserveChargeLocalAmount(c)
+        isReversal ||
+        shouldPreserveChargeLocalAmount(c) ||
+        hasStoredChargeLocalAmount(c.amount_in_local)
           ? c.amount_in_local
           : computeChargeLocalAmount(c.amount, c.roe);
       const isBreakup = shouldPreserveChargeLocalAmount(c);
@@ -5029,7 +5042,19 @@ export default function SupplierInvoiceCreate({
     if (saveResponse?.id == null) return;
     setIsSubmitting(true);
     try {
-      const diff = round2(parseNum(form.values.difference_amount) ?? 0);
+      const statusUpper = String(
+        saveResponse?.status ?? form.values.status ?? "",
+      )
+        .trim()
+        .toUpperCase();
+      const approvedForPost =
+        isReversal || statusUpper === "POSTED"
+          ? (parseNum(form.values.approved_amount) ?? 0)
+          : computeApprovedAmountFromCharges(form.values.charges_data ?? [], {
+              isIndiaUser,
+            });
+      const invForPost = parseNum(form.values.Inv_crn_amount) ?? 0;
+      const diff = round2(invForPost - approvedForPost);
       if (diff !== 0) {
         ToastNotification({
           type: "error",
@@ -6507,7 +6532,14 @@ export default function SupplierInvoiceCreate({
                 label="Approved Amount"
                 disabled
                 placeholder="0"
-                value={form.values.approved_amount ?? undefined}
+                value={
+                  isReversal || isInvoicePosted
+                    ? (form.values.approved_amount ?? undefined)
+                    : computeApprovedAmountFromCharges(
+                        form.values.charges_data ?? [],
+                        { isIndiaUser },
+                      )
+                }
                 onChange={() => {}}
                 min={0}
                 decimalScale={localAmountDecimalScale}
@@ -6521,7 +6553,19 @@ export default function SupplierInvoiceCreate({
                 label="Difference Amount"
                 disabled
                 placeholder="0"
-                value={form.values.difference_amount ?? undefined}
+                value={
+                  isReversal || isInvoicePosted
+                    ? (form.values.difference_amount ?? undefined)
+                    : (clampLocalAmount(
+                        round2(
+                          (parseNum(form.values.Inv_crn_amount) ?? 0) -
+                            computeApprovedAmountFromCharges(
+                              form.values.charges_data ?? [],
+                              { isIndiaUser },
+                            ),
+                        ),
+                      ) ?? undefined)
+                }
                 onChange={() => {}}
                 decimalScale={localAmountDecimalScale}
                 {...getAmountNumberInputFormatProps()}
