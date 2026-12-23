@@ -367,6 +367,37 @@ function computeChargeLocalAmount(
   return truncatedChargeLocalAmount(amount, roe);
 }
 
+/**
+ * Inv/Crn Amount = (taxable + non-taxable) × ROE + GST/VAT.
+ * Keep the first two decimal places; do not round (71015.125 → 71015.12).
+ */
+function computeInvCrnAmountFromHeader(
+  taxable: number,
+  nonTaxable: number,
+  roe: number,
+  gstOrVat: number,
+): number {
+  const raw = (taxable + nonTaxable) * roe + gstOrVat;
+  const truncated = truncateLocalAmountToTwoDecimals(raw) ?? 0;
+  if (Math.abs(truncated) > AMOUNT_MAX) {
+    return truncated > 0 ? AMOUNT_MAX : -AMOUNT_MAX;
+  }
+  return truncated;
+}
+
+function headerGstOrVatAmount(
+  cgst: unknown,
+  sgst: unknown,
+  igst: unknown,
+): number {
+  const n = (v: unknown) => {
+    if (v == null || v === "") return 0;
+    const parsed = typeof v === "number" ? v : parseFloat(String(v));
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return n(cgst) + n(sgst) + n(igst);
+}
+
 /** Approved Amount = |sum(Dr) − sum(Cr)| of truncated charge local amounts. */
 function computeApprovedAmountFromCharges(
   charges: ChargeRow[],
@@ -1288,6 +1319,57 @@ function parseIsAgentFromInvoiceRecord(record: unknown): boolean | undefined {
   return undefined;
 }
 
+/**
+ * Daybook dropdown options carry Local/Overseas wording; the save payload only
+ * sends day_book_id. Resolve the selected option label from id so is_agent can
+ * be derived even when the form value and option list need a fallback lookup.
+ */
+function resolveSupplierInvoiceDaybookLabel(args: {
+  dayBookId: unknown;
+  options: { value: string; label: string }[];
+  daybookRows: unknown;
+  invoiceRecord?: unknown;
+}): string {
+  const id = String(args.dayBookId ?? "").trim();
+  if (!id) return "";
+
+  const fromOption = String(
+    args.options.find((o) => String(o.value) === id)?.label ?? "",
+  ).trim();
+  if (fromOption) return fromOption;
+
+  if (Array.isArray(args.daybookRows)) {
+    const row = args.daybookRows.find((item) => {
+      if (item == null || typeof item !== "object") return false;
+      return String((item as { id?: unknown }).id ?? "") === id;
+    }) as
+      | { name?: unknown; daybook_name?: unknown; day_book_name?: unknown }
+      | undefined;
+    const fromRow = String(
+      row?.name ?? row?.daybook_name ?? row?.day_book_name ?? "",
+    ).trim();
+    if (fromRow) return fromRow;
+  }
+
+  if (args.invoiceRecord != null && typeof args.invoiceRecord === "object") {
+    const rec = args.invoiceRecord as Record<string, unknown>;
+    if (String(rec.day_book_id ?? "").trim() === id) {
+      return String(
+        rec.daybook_name ?? rec.day_book_name ?? rec.day_book ?? "",
+      ).trim();
+    }
+  }
+
+  return "";
+}
+
+function isOverseasSupplierInvoiceDaybookLabel(label: unknown): boolean {
+  return String(label ?? "")
+    .trim()
+    .toUpperCase()
+    .includes("OVERSEAS");
+}
+
 /** Resolve vendor code from invoice/detail payloads (field names vary by API). */
 function resolveAgentCodeFromInvoiceRecord(
   data: Record<string, unknown>,
@@ -2182,11 +2264,15 @@ export default function SupplierInvoiceCreate({
     }));
   }, [daybookData]);
 
-  const selectedDaybookLabel =
-    daybookOptions.find((o) => o.value === String(form.values.day_book_id))
-      ?.label ?? "";
+  const selectedDaybookLabel = resolveSupplierInvoiceDaybookLabel({
+    dayBookId: form.values.day_book_id,
+    options: daybookOptions,
+    daybookRows: daybookData,
+    invoiceRecord: invoiceFromState,
+  });
   const selectedDaybookLabelUpper = selectedDaybookLabel.toUpperCase();
-  const isOverseasCrjDaybook = selectedDaybookLabelUpper.includes("OVERSEAS");
+  const isOverseasCrjDaybook =
+    isOverseasSupplierInvoiceDaybookLabel(selectedDaybookLabel);
   const isLocalCrjDaybook =
     Boolean(String(form.values.day_book_id ?? "").trim()) &&
     selectedDaybookLabelUpper.includes("LOCAL");
@@ -2196,14 +2282,20 @@ export default function SupplierInvoiceCreate({
     ? URL.agent
     : URL.supplierByType;
 
-  const resolveIsAgentForPayload = (): boolean => {
-    if (!isReversal) {
-      return isOverseasCrjDaybook;
+  const resolveIsAgentForPayload = (dayBookId?: unknown): boolean => {
+    if (isReversal) {
+      const fromInvoice = parseIsAgentFromInvoiceRecord(invoiceFromState);
+      if (fromInvoice !== undefined) return fromInvoice;
+      if (reversalIsAgentRef.current != null) return reversalIsAgentRef.current;
     }
-    const fromInvoice = parseIsAgentFromInvoiceRecord(invoiceFromState);
-    if (fromInvoice !== undefined) return fromInvoice;
-    if (reversalIsAgentRef.current != null) return reversalIsAgentRef.current;
-    return false;
+    // Payload sends day_book_id only; Local vs Overseas comes from the selected option.
+    const label = resolveSupplierInvoiceDaybookLabel({
+      dayBookId: dayBookId ?? form.values.day_book_id,
+      options: daybookOptions,
+      daybookRows: daybookData,
+      invoiceRecord: invoiceFromState,
+    });
+    return isOverseasSupplierInvoiceDaybookLabel(label);
   };
 
   useEffect(() => {
@@ -3196,9 +3288,6 @@ export default function SupplierInvoiceCreate({
   ].join("|");
   useEffect(() => {
     if (shouldSkipAmountAutoCalc()) return;
-    const taxableNonTaxable =
-      (parseNum(form.values.taxable_amount) ?? 0) +
-      (parseNum(form.values.non_taxable_amount) ?? 0);
     const roe = parseNum(form.values.roe) ?? 1;
     const gstOrVat = showGstTax
       ? (parseNum(form.values.cgst_amount) ?? 0) +
@@ -3207,7 +3296,12 @@ export default function SupplierInvoiceCreate({
       : applyVat
         ? (parseNum(form.values.igst_amount) ?? 0)
         : 0;
-    const nextInv = clampLocalAmount(taxableNonTaxable * roe + gstOrVat);
+    const nextInv = computeInvCrnAmountFromHeader(
+      parseNum(form.values.taxable_amount) ?? 0,
+      parseNum(form.values.non_taxable_amount) ?? 0,
+      roe,
+      gstOrVat,
+    );
     if (nextInv !== (form.values.Inv_crn_amount ?? null)) {
       form.setFieldValue("Inv_crn_amount", nextInv);
     }
@@ -3541,7 +3635,36 @@ export default function SupplierInvoiceCreate({
         data.sgst_amount != null ? parseFloat(String(data.sgst_amount)) : null,
       igst_amount:
         data.igst_amount != null ? parseFloat(String(data.igst_amount)) : null,
-      Inv_crn_amount: toLocalAmount(data.Inv_crn_amount),
+      Inv_crn_amount: (() => {
+        const statusUpper = String(data.status ?? "UNPOSTED")
+          .trim()
+          .toUpperCase();
+        if (isReversal || statusUpper === "POSTED") {
+          return toLocalAmount(data.Inv_crn_amount);
+        }
+        const taxable =
+          data.taxable_amount != null
+            ? parseFloat(String(data.taxable_amount)) || 0
+            : 0;
+        const nonTaxable =
+          data.non_taxable_amount != null
+            ? parseFloat(String(data.non_taxable_amount)) || 0
+            : 0;
+        const roe =
+          data.roe != null && data.roe !== ""
+            ? (parseRoeForPayload(data.roe) ?? 1)
+            : 1;
+        return computeInvCrnAmountFromHeader(
+          taxable,
+          nonTaxable,
+          Number(roe) || 1,
+          headerGstOrVatAmount(
+            data.cgst_amount,
+            data.sgst_amount,
+            data.igst_amount,
+          ),
+        );
+      })(),
       approved_amount: (() => {
         const statusUpper = String(data.status ?? "UNPOSTED")
           .trim()
@@ -3558,7 +3681,28 @@ export default function SupplierInvoiceCreate({
         if (isReversal || statusUpper === "POSTED") {
           return toLocalAmount(data.difference_amount);
         }
-        const inv = toLocalAmount(data.Inv_crn_amount) ?? 0;
+        const taxable =
+          data.taxable_amount != null
+            ? parseFloat(String(data.taxable_amount)) || 0
+            : 0;
+        const nonTaxable =
+          data.non_taxable_amount != null
+            ? parseFloat(String(data.non_taxable_amount)) || 0
+            : 0;
+        const roe =
+          data.roe != null && data.roe !== ""
+            ? (parseRoeForPayload(data.roe) ?? 1)
+            : 1;
+        const inv = computeInvCrnAmountFromHeader(
+          taxable,
+          nonTaxable,
+          Number(roe) || 1,
+          headerGstOrVatAmount(
+            data.cgst_amount,
+            data.sgst_amount,
+            data.igst_amount,
+          ),
+        );
         const approved = computeApprovedAmountFromCharges(mappedCharges, {
           isIndiaUser,
         });
@@ -4038,6 +4182,8 @@ export default function SupplierInvoiceCreate({
     return {
       ...(savedId != null ? { id: savedId } : {}),
       day_book_id: values.day_book_id ? Number(values.day_book_id) : null,
+      // Overseas / Overseas CRJ option → true; Local CRJ → false.
+      is_agent: resolveIsAgentForPayload(values.day_book_id),
       date: values.date ? formatDDMMYYYY(new Date(values.date)) : "",
       agent_name: agentDisplayName ?? "",
       state_id: values.state_id ? Number(values.state_id) : null,
@@ -4260,7 +4406,36 @@ export default function SupplierInvoiceCreate({
         data.sgst_amount != null ? parseFloat(String(data.sgst_amount)) : null,
       igst_amount:
         data.igst_amount != null ? parseFloat(String(data.igst_amount)) : null,
-      Inv_crn_amount: toLocalAmount(data.Inv_crn_amount),
+      Inv_crn_amount: (() => {
+        const statusUpper = String(data.status ?? "UNPOSTED")
+          .trim()
+          .toUpperCase();
+        if (isReversal || statusUpper === "POSTED") {
+          return toLocalAmount(data.Inv_crn_amount);
+        }
+        const taxable =
+          data.taxable_amount != null
+            ? parseFloat(String(data.taxable_amount)) || 0
+            : 0;
+        const nonTaxable =
+          data.non_taxable_amount != null
+            ? parseFloat(String(data.non_taxable_amount)) || 0
+            : 0;
+        const roe =
+          data.roe != null && data.roe !== ""
+            ? (parseRoeForPayload(data.roe) ?? 1)
+            : 1;
+        return computeInvCrnAmountFromHeader(
+          taxable,
+          nonTaxable,
+          Number(roe) || 1,
+          headerGstOrVatAmount(
+            data.cgst_amount,
+            data.sgst_amount,
+            data.igst_amount,
+          ),
+        );
+      })(),
       approved_amount: (() => {
         const statusUpper = String(data.status ?? "UNPOSTED")
           .trim()
@@ -4277,7 +4452,28 @@ export default function SupplierInvoiceCreate({
         if (isReversal || statusUpper === "POSTED") {
           return toLocalAmount(data.difference_amount);
         }
-        const inv = toLocalAmount(data.Inv_crn_amount) ?? 0;
+        const taxable =
+          data.taxable_amount != null
+            ? parseFloat(String(data.taxable_amount)) || 0
+            : 0;
+        const nonTaxable =
+          data.non_taxable_amount != null
+            ? parseFloat(String(data.non_taxable_amount)) || 0
+            : 0;
+        const roe =
+          data.roe != null && data.roe !== ""
+            ? (parseRoeForPayload(data.roe) ?? 1)
+            : 1;
+        const inv = computeInvCrnAmountFromHeader(
+          taxable,
+          nonTaxable,
+          Number(roe) || 1,
+          headerGstOrVatAmount(
+            data.cgst_amount,
+            data.sgst_amount,
+            data.igst_amount,
+          ),
+        );
         const approved = computeApprovedAmountFromCharges(mappedCharges, {
           isIndiaUser,
         });
@@ -4518,8 +4714,6 @@ export default function SupplierInvoiceCreate({
       // India same-row GST is set only by Calculate GST — do not enrich on Save.
 
       const payload = buildPayload(valuesToSave);
-      (payload as Record<string, unknown>).is_agent =
-        resolveIsAgentForPayload();
       const savedId = saveResponseRef.current?.id ?? saveResponse?.id;
       const isEdit = savedId != null;
       // Reversal create: include source invoice's crj_number (required by API)
@@ -5162,8 +5356,6 @@ export default function SupplierInvoiceCreate({
         }
       }
       const payload = buildPayload(valuesForPost, "POSTED");
-      (payload as Record<string, unknown>).is_agent =
-        resolveIsAgentForPayload();
       const postUrl = isReversal
         ? URL.reverseSupplierInvoice
         : URL.supplierInvoice;
