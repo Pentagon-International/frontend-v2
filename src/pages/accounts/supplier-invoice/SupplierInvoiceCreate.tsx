@@ -88,6 +88,8 @@ import {
   roundGstMoneyToDecimals,
   roundLocalMoneyToDecimals,
 } from "../../../utils/nonDecimalMoneyAmount";
+import { buildChargeTaxTotals } from "../../../utils/chargeTaxTotals";
+import { ChargeTaxTotalsStrip } from "../../../components/ChargeTaxTotalsStrip";
 import { getAmountNumberInputFormatProps } from "../../../utils/amountDisplayFormat";
 import {
   truncateLocalAmountToTwoDecimals,
@@ -242,6 +244,8 @@ type ChargeRow = {
   charge_name?: string;
   /** Charge master code when returned by API (e.g. VAT). */
   charge_code?: string;
+  /** ChargeMaster.tax from the database; drives the totals strip. */
+  is_tax?: boolean;
   /** GST breakup rows appended by Calculate GST do not require shipment no. */
   is_gst_breakup?: boolean;
   currency_id: number | null;
@@ -615,6 +619,7 @@ function computeSameRowGstAmounts(
 type SupplierTaxBreakup = {
   vat?: boolean;
   percentage_wise_totals?: Array<{
+    is_tax?: boolean;
     charge_id?: number;
     charge_name?: string;
     charge_code?: string;
@@ -636,6 +641,7 @@ type SupplierTaxBreakup = {
     Dr_Cr?: string;
   }>;
   sac_wise_totals?: Array<{
+    is_tax?: boolean;
     charge_id?: number;
     charge_name?: string;
     sac_code?: string;
@@ -1115,6 +1121,8 @@ function mapPaymentRequestChargeToSupplierRow(
         ? Number(c.charge_id)
         : null,
     charge_name: chargeName,
+    charge_code: String(c.charge_code ?? "").trim() || undefined,
+    is_tax: c.is_tax === true,
     is_gst_breakup: isGstRow,
     currency_id: c.currency_id != null ? Number(c.currency_id) : null,
     roe,
@@ -1179,6 +1187,7 @@ function parseDateOnly(s: string | null | undefined): Date | null {
 }
 
 type ApiCharge = {
+  is_tax?: boolean;
   id?: number;
   account_id?: number;
   account_code?: string;
@@ -1396,9 +1405,19 @@ function resolveAgentDisplayNameFromInvoiceRecord(
   return name || null;
 }
 
+/**
+ * The API does not return lines in a fixed order (an updated line can come
+ * back last), so keep them in the order they were added.
+ */
+function sortApiChargesById(charges: ApiCharge[]): ApiCharge[] {
+  return [...charges].sort(
+    (a, b) => Number(a.id ?? Infinity) - Number(b.id ?? Infinity) || 0,
+  );
+}
+
 function mapApiChargesToRows(charges: ApiCharge[]): ChargeRow[] {
   if (!Array.isArray(charges)) return [];
-  return charges.map((c) => {
+  return sortApiChargesById(charges).map((c) => {
     const chargeName =
       c.charge_name != null ? String(c.charge_name) : "";
     const chargeCode =
@@ -1446,6 +1465,7 @@ function mapApiChargesToRows(charges: ApiCharge[]): ChargeRow[] {
     charge_id: chargeId,
     charge_name: chargeName,
     charge_code: chargeCode || undefined,
+    is_tax: c.is_tax === true,
     is_gst_breakup: isBreakup,
     currency_id: c.currency_id ?? null,
     roe,
@@ -3489,6 +3509,29 @@ export default function SupplierInvoiceCreate({
     isReversal,
   ]);
 
+  /** India totals strip, from the Charge Master tax flag. TDS rows are left out. */
+  const chargeTaxTotals = useMemo(() => {
+    const netDirection =
+      isReversal === (form.values.type === "CRN") ? "drMinusCr" : "crMinusDr";
+    return buildChargeTaxTotals(
+      (form.values.charges_data ?? [])
+        .filter((row) => row.is_tax === true || !isSupplierTdsChargeRow(row))
+        .map((row) => ({
+          charge_id: row.charge_id,
+          charge_code: row.charge_code,
+          charge_name: row.charge_name,
+          is_tax: row.is_tax,
+          amount: signedByDrCr(
+            truncateLocalAmountToTwoDecimals(
+              parseNum(row.amount_in_local) ?? 0,
+            ) ?? 0,
+            row.Dr_Cr,
+            netDirection,
+          ),
+        })),
+    );
+  }, [form.values.charges_data, form.values.type, isReversal]);
+
   // Map list page row data (location.state) to form for view/edit and reversal create (same flow as ReceiptCreate)
   useEffect(() => {
     const runForViewEdit = isViewMode || isEditMode;
@@ -3503,11 +3546,14 @@ export default function SupplierInvoiceCreate({
         reversalIsAgentRef.current = agentFlag;
       }
     }
-    const chargesArray = Array.isArray(data.charges)
-      ? (data.charges as ApiCharge[])
-      : Array.isArray(data.charges_data)
-        ? (data.charges_data as ApiCharge[])
-        : [];
+    // Sorted here too: reversal create below matches these lines by position.
+    const chargesArray = sortApiChargesById(
+      Array.isArray(data.charges)
+        ? (data.charges as ApiCharge[])
+        : Array.isArray(data.charges_data)
+          ? (data.charges_data as ApiCharge[])
+          : [],
+    );
     let mappedCharges =
       chargesArray.length > 0 ? mapApiChargesToRows(chargesArray) : [];
     // Dr/Cr handling:
@@ -5134,6 +5180,7 @@ export default function SupplierInvoiceCreate({
             shipment_no: String(t.shipment_no ?? defaultTaxShipmentNo),
             charge_id: chargeId,
             charge_name: String(t.charge_name ?? ""),
+            is_tax: t.is_tax === true,
             is_gst_breakup: true,
             currency_id: currencyId != null ? Number(currencyId) : null,
             roe: parseRoeForPayload(roe),
@@ -5321,6 +5368,7 @@ export default function SupplierInvoiceCreate({
                 charge_name:
                   row.vat_charge_name ?? row.rate_name ?? "VALUE ADDED TAX",
                 charge_code: row.vat_charge_code ?? "VAT",
+                is_tax: row.is_tax === true,
                 is_gst_breakup: true,
                 currency_id: currencyId,
                 roe: 1,
@@ -7204,6 +7252,16 @@ export default function SupplierInvoiceCreate({
                             `charges_data.${index}.charge_name`,
                             chargeId ? nextName : "",
                           );
+                          form.setFieldValue(
+                            `charges_data.${index}.charge_code`,
+                            chargeId != null && originalData?.charge_code != null
+                              ? String(originalData.charge_code)
+                              : undefined,
+                          );
+                          form.setFieldValue(
+                            `charges_data.${index}.is_tax`,
+                            chargeId != null && originalData?.tax === true,
+                          );
                           const shipmentNo = String(
                             row.shipment_no ?? "",
                           ).trim();
@@ -7894,87 +7952,38 @@ export default function SupplierInvoiceCreate({
                     }}
                   >
                     <Grid gutter="md">
-                      <Grid.Col
-                        span={
-                          chargeShowIgst
-                            ? 6
-                            : chargeShowCgstSgst
-                              ? 4
-                              : applyVat
-                                ? 6
-                                : 12
-                        }
-                      >
-                        <Box>
-                          <Text size="sm" fw={500} c="dimmed" mb={4}>
-                            Local Amount Total
-                          </Text>
-                          <Text size="lg" fw={600} c="#105476">
-                            {formatMoneyAmountForUi(
-                              chargesSectionTotals.local_total,
-                            )}
-                          </Text>
-                        </Box>
-                      </Grid.Col>
-                      {chargeShowIgst || chargeShowCgstSgst ? (
+                      {isIndiaUser ? (
+                        <ChargeTaxTotalsStrip boxes={chargeTaxTotals} />
+                      ) : (
                         <>
-                          {chargeShowIgst && (
+                          <Grid.Col span={applyVat ? 6 : 12}>
+                            <Box>
+                              <Text size="sm" fw={500} c="dimmed" mb={4}>
+                                Local Amount Total
+                              </Text>
+                              <Text size="lg" fw={600} c="#105476">
+                                {formatMoneyAmountForUi(
+                                  chargesSectionTotals.local_total,
+                                )}
+                              </Text>
+                            </Box>
+                          </Grid.Col>
+                          {applyVat && (
                             <Grid.Col span={6}>
                               <Box>
                                 <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                  IGST Total
+                                  VAT Total
                                 </Text>
                                 <Text size="lg" fw={600} c="#105476">
-                                  {formatCurrencyAmountForUi(
-                                    chargesSectionTotals.igst_total,
-                                  )}
-                                </Text>
-                              </Box>
-                            </Grid.Col>
-                          )}
-                          {chargeShowCgstSgst && (
-                            <Grid.Col span={4}>
-                              <Box>
-                                <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                  CGST Total
-                                </Text>
-                                <Text size="lg" fw={600} c="#105476">
-                                  {formatCurrencyAmountForUi(
-                                    chargesSectionTotals.cgst_total,
-                                  )}
-                                </Text>
-                              </Box>
-                            </Grid.Col>
-                          )}
-                          {chargeShowCgstSgst && (
-                            <Grid.Col span={4}>
-                              <Box>
-                                <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                  SGST Total
-                                </Text>
-                                <Text size="lg" fw={600} c="#105476">
-                                  {formatCurrencyAmountForUi(
-                                    chargesSectionTotals.sgst_total,
+                                  {formatMoneyAmountForUi(
+                                    chargesSectionTotals.vat_total,
                                   )}
                                 </Text>
                               </Box>
                             </Grid.Col>
                           )}
                         </>
-                      ) : applyVat ? (
-                        <Grid.Col span={6}>
-                          <Box>
-                            <Text size="sm" fw={500} c="dimmed" mb={4}>
-                              VAT Total
-                            </Text>
-                            <Text size="lg" fw={600} c="#105476">
-                              {formatMoneyAmountForUi(
-                                chargesSectionTotals.vat_total,
-                              )}
-                            </Text>
-                          </Box>
-                        </Grid.Col>
-                      ) : null}
+                      )}
                     </Grid>
                   </Box>
                 )}

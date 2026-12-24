@@ -83,6 +83,8 @@ import {
   getAmountDecimalScale,
   isVietnamBranchFromUser,
 } from "../../../utils/nonDecimalMoneyAmount";
+import { buildChargeTaxTotals } from "../../../utils/chargeTaxTotals";
+import { ChargeTaxTotalsStrip } from "../../../components/ChargeTaxTotalsStrip";
 import { getAmountNumberInputFormatProps } from "../../../utils/amountDisplayFormat";
 import {
   getApiFailureMessage,
@@ -211,6 +213,7 @@ function formatPaymentRequestPayloadAmount(
 
 type PaymentRequestTaxBreakup = {
   sac_wise_totals?: Array<{
+    is_tax?: boolean;
     sac_code?: string;
     charge_name?: string;
     charge_code?: string;
@@ -857,6 +860,8 @@ type ChargeItem = {
   sgst_rate: number | null;
   sgst: number | null;
   Dr_Cr: "Dr" | "Cr";
+  /** ChargeMaster.tax from the database; drives the totals strip. */
+  is_tax?: boolean;
   is_tds_row?: boolean;
   is_tax_row?: boolean;
   is_tds_calcualted_record?: boolean;
@@ -1409,6 +1414,7 @@ function mapApiChargeToChargeItem(
     sgst_rate: parseOptionalGstNumber(c.sgst_rate),
     sgst: parseOptionalGstNumber(c.sgst),
     Dr_Cr: drCr,
+    is_tax: (c as { is_tax?: boolean | null }).is_tax === true,
     is_tax_row: isChargeTaxRow({
       is_tax_row: (c as { is_tax_row?: boolean }).is_tax_row,
       charge_code: c.charge_code,
@@ -2278,6 +2284,25 @@ function PaymentRequest() {
 
   const chargesLocalTotal = useMemo(
     () => clampAmount(calcPaymentRequestLocalTotal(form.values.charges)) ?? 0,
+    [form.values.charges],
+  );
+
+  /** India totals strip, from the Charge Master tax flag. TDS rows are left out. */
+  const chargeTaxTotals = useMemo(
+    () =>
+      buildChargeTaxTotals(
+        (form.values.charges ?? [])
+          .filter(
+            (charge) => charge.is_tax === true || !isChargeTdsRow(charge),
+          )
+          .map((charge) => ({
+            charge_id: charge.charge_id,
+            charge_code: charge.charge_code,
+            charge_name: charge.charge_name,
+            is_tax: charge.is_tax,
+            amount: charge.amount_in_local,
+          })),
+      ),
     [form.values.charges],
   );
 
@@ -3392,6 +3417,7 @@ function PaymentRequest() {
             amount: totalAmount,
             amount_in_local:
               totalAmount != null ? totalAmount * roeValue : null,
+            is_tax: item.is_tax === true,
             is_tax_row: true,
           };
         });
@@ -5747,6 +5773,10 @@ function PaymentRequest() {
                               `charges.${index}.charge_code`,
                               chargeId != null ? chargeCode : "",
                             );
+                            form.setFieldValue(
+                              `charges.${index}.is_tax`,
+                              chargeId != null && originalData?.tax === true,
+                            );
                             form.setFieldValue(`charges.${index}.tax_code`, "");
                             if (chargeErrors[index]?.charge_name) {
                               const newErrors = { ...chargeErrors };
@@ -6752,55 +6782,19 @@ function PaymentRequest() {
                       }}
                     >
                       <Grid gutter="md">
-                        <Grid.Col span={showTaxTab && gstBreakup ? 3 : 6}>
-                          <Box>
-                            <Text size="sm" fw={500} c="dimmed" mb={4}>
-                              Local Amount Total
-                            </Text>
-                            <Text size="lg" fw={600} c="#105476">
-                              {formatMoneyAmountForUi(chargesLocalTotal)}
-                            </Text>
-                          </Box>
-                        </Grid.Col>
-                        {showTaxTab && gstBreakup && (
-                          <>
-                            <Grid.Col span={3}>
-                              <Box>
-                                <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                  IGST Total
-                                </Text>
-                                <Text size="lg" fw={600} c="#105476">
-                                  {formatMoneyAmountForUi(
-                                    gstBreakupTotals.igst_total,
-                                  )}
-                                </Text>
-                              </Box>
-                            </Grid.Col>
-                            <Grid.Col span={3}>
-                              <Box>
-                                <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                  CGST Total
-                                </Text>
-                                <Text size="lg" fw={600} c="#105476">
-                                  {formatMoneyAmountForUi(
-                                    gstBreakupTotals.cgst_total,
-                                  )}
-                                </Text>
-                              </Box>
-                            </Grid.Col>
-                            <Grid.Col span={3}>
-                              <Box>
-                                <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                  SGST Total
-                                </Text>
-                                <Text size="lg" fw={600} c="#105476">
-                                  {formatMoneyAmountForUi(
-                                    gstBreakupTotals.sgst_total,
-                                  )}
-                                </Text>
-                              </Box>
-                            </Grid.Col>
-                          </>
+                        {isIndiaUser ? (
+                          <ChargeTaxTotalsStrip boxes={chargeTaxTotals} />
+                        ) : (
+                          <Grid.Col span={6}>
+                            <Box>
+                              <Text size="sm" fw={500} c="dimmed" mb={4}>
+                                Local Amount Total
+                              </Text>
+                              <Text size="lg" fw={600} c="#105476">
+                                {formatMoneyAmountForUi(chargesLocalTotal)}
+                              </Text>
+                            </Box>
+                          </Grid.Col>
                         )}
                       </Grid>
                     </Box>

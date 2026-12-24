@@ -112,6 +112,11 @@ import {
   isVietnamBranchFromUser,
 } from "../../../utils/nonDecimalMoneyAmount";
 import {
+  buildChargeTaxTotals,
+  type ChargeColumnTaxes,
+} from "../../../utils/chargeTaxTotals";
+import { ChargeTaxTotalsStrip } from "../../../components/ChargeTaxTotalsStrip";
+import {
   getHousingChargeArray,
   resolveAgentInvoiceCollectCharges,
 } from "../../../utils/collectAgentInvoiceCharges";
@@ -900,6 +905,8 @@ type ChargeItem = {
   amount_in_local: number | null; // Auto-calculated as: amount * roe
   tax_code: string; // sac_code from get-effective-sac / payload
   dr_cr: "Cr" | "Dr"; // Dr/Cr for charge row, default "Cr"
+  /** ChargeMaster.tax from the database; drives the totals strip. */
+  is_tax?: boolean;
   is_tax_row?: boolean; // appended tax row during POST; don't fetch/calc GST for this row
   igst_rate?: number | null;
   cgst_rate?: number | null;
@@ -1065,30 +1072,6 @@ function resolveChargeDrCr(
   const raw = charge.dr_cr ?? charge.Dr_Cr;
   if (raw == null || String(raw).trim() === "") return fallback;
   return String(raw).trim().toLowerCase() === "dr" ? "Dr" : "Cr";
-}
-
-function isInvoiceTaxChargeRow(charge: {
-  is_tax_row?: boolean;
-  charge_code?: string | null;
-  charge_name?: string | null;
-}): boolean {
-  if (charge.is_tax_row === true) return true;
-  const code = String(charge.charge_code ?? "")
-    .trim()
-    .toUpperCase();
-  const name = String(charge.charge_name ?? "")
-    .trim()
-    .toUpperCase();
-  return (
-    code === "IGST" ||
-    code === "CGST" ||
-    code === "SGST" ||
-    code === "VAT" ||
-    name === "IGST" ||
-    name === "CGST" ||
-    name === "SGST" ||
-    name === "VAT"
-  );
 }
 
 function resolveChargeHeaderAmount(charge: DrCrChargeLike): number {
@@ -1261,171 +1244,6 @@ function resolveGstAmountForChargeDisplay(
 
 function formatGstAmountForChargeCell(amount: number | null): string {
   return amount != null ? String(amount) : "";
-}
-
-/** Net GST totals: invoice is Cr − Dr; credit note is Dr − Cr. */
-function calcGstTotalsByDrCr(
-  charges: Array<{
-    id?: number | null;
-    dr_cr?: string | null;
-    Dr_Cr?: string | null;
-    amount_in_local?: number | null;
-    amount?: number | null;
-    roe?: number | null;
-    is_tax_row?: boolean;
-    igst?: number | null;
-    cgst?: number | null;
-    sgst?: number | null;
-  }>,
-  gstRatesByChargeIndex: Record<
-    number,
-    { igst: number | null; cgst: number | null; sgst: number | null } | null
-  >,
-  netDirection: TotalsNetDirection = "crMinusDr",
-  preferSavedAmounts = false,
-): { igst_total: number; cgst_total: number; sgst_total: number } {
-  let crIgst = 0;
-  let drIgst = 0;
-  let crCgst = 0;
-  let drCgst = 0;
-  let crSgst = 0;
-  let drSgst = 0;
-
-  charges.forEach((charge, idx) => {
-    if (charge.is_tax_row === true) return;
-
-    const isDr = resolveChargeDrCr(charge) === "Dr";
-    const addAmount = (
-      amount: number,
-      addCr: (n: number) => void,
-      addDr: (n: number) => void,
-    ) => {
-      if (isDr) addDr(amount);
-      else addCr(amount);
-    };
-
-    if (preferSavedAmounts && charge.id != null) {
-      const applySaved = (
-        raw: number | null | undefined,
-        addCr: (n: number) => void,
-        addDr: (n: number) => void,
-      ) => {
-        const amount = parseSavedGstAmount(raw);
-        if (amount == null) return;
-        addAmount(amount, addCr, addDr);
-      };
-      applySaved(charge.igst, (n) => {
-        crIgst += n;
-      }, (n) => {
-        drIgst += n;
-      });
-      applySaved(charge.cgst, (n) => {
-        crCgst += n;
-      }, (n) => {
-        drCgst += n;
-      });
-      applySaved(charge.sgst, (n) => {
-        crSgst += n;
-      }, (n) => {
-        drSgst += n;
-      });
-      return;
-    }
-
-    const localAmount = resolveChargeLocalAmountForGst(charge);
-    if (localAmount == null) return;
-    const rates = gstRatesByChargeIndex[idx];
-    if (!rates) return;
-
-    const applyTax = (
-      rate: number | null | undefined,
-      addCr: (n: number) => void,
-      addDr: (n: number) => void,
-    ) => {
-      if (rate == null) return;
-      const amount = clampAmount((localAmount * rate) / 100) ?? 0;
-      addAmount(amount, addCr, addDr);
-    };
-
-    applyTax(
-      rates.igst,
-      (n) => {
-        crIgst += n;
-      },
-      (n) => {
-        drIgst += n;
-      },
-    );
-    applyTax(
-      rates.cgst,
-      (n) => {
-        crCgst += n;
-      },
-      (n) => {
-        drCgst += n;
-      },
-    );
-    applyTax(
-      rates.sgst,
-      (n) => {
-        crSgst += n;
-      },
-      (n) => {
-        drSgst += n;
-      },
-    );
-  });
-
-  return {
-    igst_total: clampAmount(netDrCrAmount(crIgst, drIgst, netDirection)) ?? 0,
-    cgst_total: clampAmount(netDrCrAmount(crCgst, drCgst, netDirection)) ?? 0,
-    sgst_total: clampAmount(netDrCrAmount(crSgst, drSgst, netDirection)) ?? 0,
-  };
-}
-
-/** GST totals from IGST/CGST/SGST charge rows already on the document. */
-function calcGstTotalsFromTaxChargeRows(
-  charges: Array<{
-    dr_cr?: string | null;
-    Dr_Cr?: string | null;
-    amount_in_local?: number | null;
-    is_tax_row?: boolean;
-    charge_code?: string | null;
-    charge_name?: string | null;
-  }>,
-  netDirection: TotalsNetDirection = "crMinusDr",
-): { igst_total: number; cgst_total: number; sgst_total: number } {
-  let igst = 0;
-  let cgst = 0;
-  let sgst = 0;
-  for (const charge of charges) {
-    const code = String(charge.charge_code ?? "")
-      .trim()
-      .toUpperCase();
-    const name = String(charge.charge_name ?? "")
-      .trim()
-      .toUpperCase();
-    const key = code || name;
-    if (key !== "IGST" && key !== "CGST" && key !== "SGST") continue;
-    const amount = resolveChargeLocalAmount(charge);
-    const isDr = resolveChargeDrCr(charge) === "Dr";
-    const signed =
-      netDirection === "drMinusCr"
-        ? isDr
-          ? amount
-          : -amount
-        : isDr
-          ? -amount
-          : amount;
-    if (key === "IGST") igst += signed;
-    else if (key === "CGST") cgst += signed;
-    else sgst += signed;
-  }
-  return {
-    igst_total: clampAmount(igst) ?? 0,
-    cgst_total: clampAmount(cgst) ?? 0,
-    sgst_total: clampAmount(sgst) ?? 0,
-  };
 }
 
 /** Empty amount-per-unit is treated as 0 for charge amount calculations. */
@@ -4144,6 +3962,7 @@ function InvoiceCreate({
                   (c as any).dr_cr === "Dr" || (c as any).Dr_Cr === "Dr"
                     ? "Dr"
                     : chargeDefaultDrCr,
+                is_tax: (c as { is_tax?: boolean | null }).is_tax === true,
                 is_tax_row: isTaxRow,
                 igst_rate: parseNullableNumber(c.igst_rate),
                 cgst_rate: parseNullableNumber(c.cgst_rate),
@@ -5951,6 +5770,7 @@ function InvoiceCreate({
               { Dr_Cr: (c as { Dr_Cr?: string }).Dr_Cr },
               chargeDefaultDrCr,
             ),
+            is_tax: (c as { is_tax?: boolean | null }).is_tax === true,
             is_tax_row: isTaxRow,
             igst_rate: (() => {
               const raw = (c as any).igst_rate;
@@ -6174,36 +5994,54 @@ function InvoiceCreate({
   /** Edit/view/posted: show saved GST amounts; create: calc INR from local amount. */
   const preferSavedGstAmounts = isEditOrViewMode || invoiceIsPosted;
 
-  const gstSectionTotals = useMemo(() => {
-    if (totalsNetDirection === "drMinusCr") {
-      const hasTaxRows = form.values.charges.some((c) => {
-        if (!isInvoiceTaxChargeRow(c)) return false;
-        const code = String(c.charge_code ?? "")
-          .trim()
-          .toUpperCase();
-        const name = String(c.charge_name ?? "")
-          .trim()
-          .toUpperCase();
-        const key = code || name;
-        return key === "IGST" || key === "CGST" || key === "SGST";
-      });
-      if (hasTaxRows) {
-        return calcGstTotalsFromTaxChargeRows(
-          form.values.charges,
-          totalsNetDirection,
-        );
-      }
+  /**
+   * India totals strip, from the Charge Master tax flag. Before posting there are
+   * no tax rows, so the GST shown in the CGST/SGST/IGST columns is used.
+   */
+  const chargeTaxTotals = useMemo(() => {
+    const charges = form.values.charges;
+    const sign = (charge: ChargeItem, amount: number) =>
+      resolveChargeDrCr(charge) === "Dr"
+        ? netDrCrAmount(0, amount, totalsNetDirection)
+        : netDrCrAmount(amount, 0, totalsNetDirection);
+
+    let columnTaxes: ChargeColumnTaxes | null = null;
+    if (
+      showGstTax &&
+      effectiveHeaderSameState !== undefined &&
+      !charges.some((charge) => charge.is_tax_row === true)
+    ) {
+      const sumColumn = (key: "cgst" | "sgst" | "igst") =>
+        charges.reduce((sum, charge, index) => {
+          const amount = resolveGstAmountForChargeDisplay(
+            charge,
+            gstRatesByChargeIndex[index],
+            key,
+            preferSavedGstAmounts,
+          );
+          return sum + sign(charge, amount ?? 0);
+        }, 0);
+      columnTaxes = effectiveHeaderSameState
+        ? { cgst: sumColumn("cgst"), sgst: sumColumn("sgst"), igst: 0 }
+        : { cgst: 0, sgst: 0, igst: sumColumn("igst") };
     }
-    return calcGstTotalsByDrCr(
-      form.values.charges,
-      gstRatesByChargeIndex,
-      totalsNetDirection,
-      preferSavedGstAmounts,
+
+    return buildChargeTaxTotals(
+      charges.map((charge) => ({
+        charge_id: charge.charge_id,
+        charge_code: charge.charge_code,
+        charge_name: charge.charge_name,
+        is_tax: charge.is_tax,
+        amount: sign(charge, resolveChargeLocalAmount(charge)),
+      })),
+      columnTaxes,
     );
   }, [
     form.values.charges,
-    gstRatesByChargeIndex,
     totalsNetDirection,
+    showGstTax,
+    effectiveHeaderSameState,
+    gstRatesByChargeIndex,
     preferSavedGstAmounts,
   ]);
 
@@ -7329,6 +7167,10 @@ function InvoiceCreate({
                             `charges.${index}.charge_name`,
                             masterName,
                           );
+                          form.setFieldValue(
+                            `charges.${index}.is_tax`,
+                            originalData?.tax === true,
+                          );
                           if (originalData?.charge_code != null) {
                             form.setFieldValue(
                               `charges.${index}.charge_code`,
@@ -8404,71 +8246,37 @@ function InvoiceCreate({
                     }}
                   >
                     <Grid gutter="md">
-                      <Grid.Col span={applyVat ? 6 : showGstTax ? 3 : 6}>
-                        <Box>
-                          <Text size="sm" fw={500} c="dimmed" mb={4}>
-                            Local Amount Total
-                          </Text>
-                          <Text size="lg" fw={600} c="#105476">
-                            {formatMoneyAmountForUi(
-                              chargeSectionTotals.local_total,
-                            )}
-                          </Text>
-                        </Box>
-                      </Grid.Col>
-                      {applyVat && (
-                        <Grid.Col span={6}>
-                          <Box>
-                            <Text size="sm" fw={500} c="dimmed" mb={4}>
-                              VAT Total
-                            </Text>
-                            <Text size="lg" fw={600} c="#105476">
-                              {formatMoneyAmountForUi(
-                                vatSectionTotal,
-                                vatTotalWholeNumbersOnly,
-                              )}
-                            </Text>
-                          </Box>
-                        </Grid.Col>
-                      )}
-                      {showGstTax && (
+                      {isIndiaUser ? (
+                        <ChargeTaxTotalsStrip boxes={chargeTaxTotals} />
+                      ) : (
                         <>
-                          <Grid.Col span={3}>
+                          <Grid.Col span={6}>
                             <Box>
                               <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                IGST Total
+                                Local Amount Total
                               </Text>
                               <Text size="lg" fw={600} c="#105476">
                                 {formatMoneyAmountForUi(
-                                  gstSectionTotals.igst_total,
+                                  chargeSectionTotals.local_total,
                                 )}
                               </Text>
                             </Box>
                           </Grid.Col>
-                          <Grid.Col span={3}>
-                            <Box>
-                              <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                CGST Total
-                              </Text>
-                              <Text size="lg" fw={600} c="#105476">
-                                {formatMoneyAmountForUi(
-                                  gstSectionTotals.cgst_total,
-                                )}
-                              </Text>
-                            </Box>
-                          </Grid.Col>
-                          <Grid.Col span={3}>
-                            <Box>
-                              <Text size="sm" fw={500} c="dimmed" mb={4}>
-                                SGST Total
-                              </Text>
-                              <Text size="lg" fw={600} c="#105476">
-                                {formatMoneyAmountForUi(
-                                  gstSectionTotals.sgst_total,
-                                )}
-                              </Text>
-                            </Box>
-                          </Grid.Col>
+                          {applyVat && (
+                            <Grid.Col span={6}>
+                              <Box>
+                                <Text size="sm" fw={500} c="dimmed" mb={4}>
+                                  VAT Total
+                                </Text>
+                                <Text size="lg" fw={600} c="#105476">
+                                  {formatMoneyAmountForUi(
+                                    vatSectionTotal,
+                                    vatTotalWholeNumbersOnly,
+                                  )}
+                                </Text>
+                              </Box>
+                            </Grid.Col>
+                          )}
                         </>
                       )}
                     </Grid>
