@@ -65,6 +65,7 @@ import { useListFilterStore } from "../../../store/listFilterStore";
 import dayjs from "dayjs";
 import { URL } from "../../../api/serverUrls";
 import { getBookingShipmentFilterListTotal } from "../../../utils/bookingShipmentFilterListTotal";
+import { clearDocumentAllocationCreateDraft } from "../../../utils/documentAllocationCreateDraft";
 import useDateFormat from "../../../hooks/useDateFormat";
 
 const LIST_KEY = "DOCUMENT_ALLOCATION_LIST";
@@ -1034,6 +1035,7 @@ export default function DocumentAllocationList() {
                     setStoreFilters(LIST_KEY, appliedFilters);
                     setStoreSearch(LIST_KEY, search);
                     setShouldRestore(LIST_KEY, true);
+                    clearDocumentAllocationCreateDraft();
                     navigate("/document-allocation/create");
                   }}
                 >

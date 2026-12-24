@@ -64,6 +64,14 @@ import {
 } from "../../../utils/openAllocationDocumentTab";
 import { getServerErrorMessage } from "../../../utils/apiErrorMessage";
 import { allowSupplierInvoicePaymentPost } from "../../../utils/supplierInvoicePayReceiptCheck";
+import {
+  ALLOCATION_CREATE_DRAFT_STATE_KEY,
+  clearDocumentAllocationCreateDraft,
+  formatAllocationDraftDate,
+  resolveDocumentAllocationDraftForPage,
+  writeDocumentAllocationCreateDraft,
+  type DocumentAllocationCreateDraft,
+} from "../../../utils/documentAllocationCreateDraft";
 
 type CoaItem = {
   id?: number;
@@ -810,19 +818,47 @@ export default function DocumentAllocation() {
   const isVietnamBranch = useMemo(() => isVietnamBranchFromUser(user), [user]);
   bindMoneyWholeNumberMode(isVietnamBranch);
   const hydratedDocumentIdRef = useRef<number | null>(null);
-  const [isViewMode, setIsViewMode] = useState(false);
+  const [restoredDraft] = useState(() =>
+    resolveDocumentAllocationDraftForPage(location.state),
+  );
+  const skipHydrationFromDraftRef = useRef(Boolean(restoredDraft));
+  const [isViewMode, setIsViewMode] = useState(
+    Boolean(restoredDraft?.isViewMode),
+  );
   const [isHydrating, setIsHydrating] = useState(false);
-  const [selectedAccount, setSelectedAccount] = useState<CoaItem | null>(null);
+  const [selectedAccount, setSelectedAccount] = useState<CoaItem | null>(
+    restoredDraft?.selectedAccount
+      ? (restoredDraft.selectedAccount as CoaItem)
+      : null,
+  );
   const [selectedSecondAccount, setSelectedSecondAccount] =
-    useState<CoaItem | null>(null);
-  const [rows, setRows] = useState<DocumentAllocationRow[]>([]);
-  const [fetchedRows, setFetchedRows] = useState<DocumentAllocationRow[]>([]);
+    useState<CoaItem | null>(
+      restoredDraft?.selectedSecondAccount
+        ? (restoredDraft.selectedSecondAccount as CoaItem)
+        : null,
+    );
+  const [rows, setRows] = useState<DocumentAllocationRow[]>(
+    (restoredDraft?.rows as DocumentAllocationRow[] | undefined) ?? [],
+  );
+  const [fetchedRows, setFetchedRows] = useState<DocumentAllocationRow[]>(
+    (restoredDraft?.fetchedRows as DocumentAllocationRow[] | undefined) ?? [],
+  );
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isFetching, setIsFetching] = useState(false);
-  const [hasFetched, setHasFetched] = useState(false);
-  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [hasFetched, setHasFetched] = useState(
+    Boolean(restoredDraft?.hasFetched) ||
+      ((restoredDraft?.rows as DocumentAllocationRow[] | undefined)?.length ??
+        0) > 0,
+  );
+  const [selectedDate, setSelectedDate] = useState<Date | null>(
+    parseAllocationDateString(restoredDraft?.selectedDate ?? null),
+  );
   const [savedHeader, setSavedHeader] =
-    useState<AllocationDocumentsHeader | null>(null);
+    useState<AllocationDocumentsHeader | null>(
+      restoredDraft?.savedHeader
+        ? (restoredDraft.savedHeader as AllocationDocumentsHeader)
+        : null,
+    );
   const [isSaving, setIsSaving] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
   const [isDownloadingSetoffPdf, setIsDownloadingSetoffPdf] = useState(false);
@@ -835,13 +871,65 @@ export default function DocumentAllocation() {
     "Opening document…",
   );
 
-  const getDocumentNavigationOptions = useCallback(
-    () => ({
-      returnTo: location.pathname,
-      returnToState: location.state,
-    }),
-    [location.pathname, location.state],
-  );
+  const buildAllocationCreateDraft =
+    useCallback((): DocumentAllocationCreateDraft | null => {
+      const hasContent =
+        selectedAccount != null ||
+        selectedSecondAccount != null ||
+        rows.length > 0 ||
+        fetchedRows.length > 0 ||
+        savedHeader != null ||
+        hasFetched;
+      if (!hasContent) return null;
+      return {
+        selectedAccount: selectedAccount
+          ? (selectedAccount as Record<string, unknown>)
+          : null,
+        selectedSecondAccount: selectedSecondAccount
+          ? (selectedSecondAccount as Record<string, unknown>)
+          : null,
+        selectedDate: formatAllocationDraftDate(selectedDate),
+        rows,
+        fetchedRows,
+        hasFetched,
+        savedHeader: savedHeader
+          ? (savedHeader as Record<string, unknown>)
+          : null,
+        isViewMode,
+      };
+    }, [
+      fetchedRows,
+      hasFetched,
+      isViewMode,
+      rows,
+      savedHeader,
+      selectedAccount,
+      selectedDate,
+      selectedSecondAccount,
+    ]);
+
+  const getDocumentNavigationOptions = useCallback(() => {
+    const draft = buildAllocationCreateDraft();
+    if (draft) writeDocumentAllocationCreateDraft(draft);
+    const baseState =
+      location.state && typeof location.state === "object"
+        ? { ...(location.state as Record<string, unknown>) }
+        : {};
+    return {
+      returnTo: `${location.pathname}${location.search}`,
+      returnToState: draft
+        ? {
+            ...baseState,
+            [ALLOCATION_CREATE_DRAFT_STATE_KEY]: draft,
+          }
+        : location.state,
+    };
+  }, [
+    buildAllocationCreateDraft,
+    location.pathname,
+    location.search,
+    location.state,
+  ]);
   const { onDocumentNoClick, documentNavUi } =
     useGlobalSearchDocumentNavigation({
       getOptions: getDocumentNavigationOptions,
@@ -891,6 +979,7 @@ export default function DocumentAllocation() {
 
     const row = state?.allocationDocument;
     if (!row?.id) return;
+    if (skipHydrationFromDraftRef.current) return;
     if (hydratedDocumentIdRef.current === row.id) return;
     hydratedDocumentIdRef.current = row.id;
     const mode = state?.allocationMode === "edit" ? "edit" : "view";
@@ -1002,6 +1091,13 @@ export default function DocumentAllocation() {
       }
     })();
   }, [location.state]);
+
+  useEffect(() => {
+    if (isHydrating) return;
+    const draft = buildAllocationCreateDraft();
+    if (!draft) return;
+    writeDocumentAllocationCreateDraft(draft);
+  }, [buildAllocationCreateDraft, isHydrating]);
 
   const handleOutstandingAmountChange = (
     rowIndex: number,
@@ -1630,6 +1726,7 @@ export default function DocumentAllocation() {
   };
 
   const handleBack = () => {
+    clearDocumentAllocationCreateDraft();
     const historyLength = window.history.length;
     if (historyLength > 1) {
       navigate(-1);
@@ -1745,8 +1842,8 @@ export default function DocumentAllocation() {
         title="Select Allocations"
         loading={false}
         documents={fetchedRows}
-        includeInvCrn={false}
-        searchPlaceholder="Search document no / amount"
+        includeInvCrn
+        searchPlaceholder="Search document no / Inv/Crn No / amount"
         emptyListMessage="No documents found for the selected account."
         size="100%"
         getInitialSelectedIndices={getInitialSelectedAllocationIndices}

@@ -5,11 +5,14 @@ export type SelectableModalDocument = {
   inv_crn_no?: string | null;
   amount?: number | string | null;
   document_amount?: number | string | null;
+  outstanding_amount?: number | string | null;
+  outstanding_local_amount?: number | string | null;
+  amount_in_local?: number | string | null;
   [key: string]: unknown;
 };
 
 export type SelectDocumentSearchOptions = {
-  /** Payment pages: also match Inv/Crn No. Receipt pages: false. */
+  /** Payment / document allocation: also match Inv/Crn No. Receipt pages: false. */
   includeInvCrn?: boolean;
 };
 
@@ -53,7 +56,13 @@ const normalizeAmountToken = (value: unknown): string => {
 
 const amountFieldTokens = (doc: SelectableModalDocument): string[] => {
   const tokens: string[] = [];
-  for (const field of [doc.amount, doc.document_amount]) {
+  for (const field of [
+    doc.amount,
+    doc.document_amount,
+    doc.outstanding_amount,
+    doc.outstanding_local_amount,
+    doc.amount_in_local,
+  ]) {
     const t = normalizeAmountToken(field);
     if (t) tokens.push(t);
     const display = normalizeText(field).replace(/,/g, "");
