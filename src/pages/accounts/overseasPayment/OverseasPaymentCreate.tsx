@@ -334,33 +334,6 @@ function computeSyncedOverseasDetailRow(
   };
 }
 
-function computeOverseasDetailsSyncedFromAllocations(
-  details: DetailRow[],
-  adjustments: AdjustmentRow[],
-): DetailRow[] {
-  return details.map((row) => computeSyncedOverseasDetailRow(row, adjustments));
-}
-
-function computeOverseasHeaderAmountsFromDetails(
-  details: DetailRow[],
-  isReversal: boolean,
-  headerRoe: number | null,
-): { amount: number | null; local_amount: number | null } {
-  const netAmount = (details ?? []).reduce((s, d) => {
-    const amt = d.amount != null && Number.isFinite(d.amount) ? d.amount : 0;
-    return s + paymentPartyHeaderNetSign(d.dr_cr, isReversal) * amt;
-  }, 0);
-  const amount = clampAmount(netAmount);
-  const local =
-    amount != null &&
-    headerRoe != null &&
-    Number.isFinite(headerRoe) &&
-    headerRoe !== 0
-      ? clampLocalAmount(amount * headerRoe)
-      : null;
-  return { amount, local_amount: local };
-}
-
 function parseAllocationDocumentRoe(roe: unknown): number | null {
   if (roe == null || roe === "") return null;
   if (typeof roe === "number") return Number.isFinite(roe) ? roe : null;
@@ -1111,14 +1084,13 @@ export default function OverseasPaymentCreate({
           })
         : [getDefaultAdjustmentRow(OVERSEAS_DEFAULT_CURRENCY)];
 
-    // Edit: allocation Dr/Cr from the list drives party and header amounts.
-    // Reversal create flips allocation Dr/Cr; edit/view keep API values.
-    const detailsForForm = _isReversal
-      ? details
-      : computeOverseasDetailsSyncedFromAllocations(details, adjustments);
-    const headerAmounts = _isReversal
-      ? { amount: amountVal, local_amount: localAmountVal }
-      : computeOverseasHeaderAmountsFromDetails(detailsForForm, false, roeVal);
+    // Edit/view/reversal: keep party and header amounts from the API response.
+    // Allocation → party sync runs only when the user changes allocation rows.
+    const detailsForForm = details;
+    const headerAmounts = {
+      amount: amountVal,
+      local_amount: localAmountVal,
+    };
 
     setLoadedDetails(detailsForForm);
     form.setValues({
