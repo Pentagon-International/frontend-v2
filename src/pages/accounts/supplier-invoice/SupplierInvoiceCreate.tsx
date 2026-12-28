@@ -4550,9 +4550,11 @@ export default function SupplierInvoiceCreate({
     agentDisplayNameRef.current = resolvedAgentName;
   };
 
-  /** Sum same-row / breakup GST on charges for header↔charges validation. */
+  /** Net same-row / breakup GST on charges for header↔charges validation. */
   const sumChargesGstTotals = useCallback(
-    (charges: ChargeRow[]) => {
+    (charges: ChargeRow[], type: SupplierInvoiceFormValues["type"]) => {
+      const netDirection: "drMinusCr" | "crMinusDr" =
+        isReversal === (type === "CRN") ? "drMinusCr" : "crMinusDr";
       let sameCgst = 0;
       let sameSgst = 0;
       let sameIgst = 0;
@@ -4566,7 +4568,11 @@ export default function SupplierInvoiceCreate({
         if (isSupplierGstChargeRow(row)) {
           hasGstBreakupRows = true;
           const kind = resolveSupplierGstKind(row.charge_name);
-          const amt = parseNum(row.amount_in_local) ?? 0;
+          const amt = signedByDrCr(
+            parseNum(row.amount_in_local) ?? 0,
+            row.Dr_Cr,
+            netDirection,
+          );
           if (kind === "CGST") rowCgst += amt;
           else if (kind === "SGST") rowSgst += amt;
           else if (kind === "IGST") rowIgst += amt;
@@ -4576,9 +4582,9 @@ export default function SupplierInvoiceCreate({
         const s = parseNum(row.sgst) ?? 0;
         const i = parseNum(row.igst) ?? 0;
         if (c || s || i) hasSameRowGst = true;
-        sameCgst += c;
-        sameSgst += s;
-        sameIgst += i;
+        sameCgst += signedByDrCr(c, row.Dr_Cr, netDirection);
+        sameSgst += signedByDrCr(s, row.Dr_Cr, netDirection);
+        sameIgst += signedByDrCr(i, row.Dr_Cr, netDirection);
       }
       // Prefer same-row when present (matches unposted live header sync).
       if (hasSameRowGst) {
@@ -4601,14 +4607,17 @@ export default function SupplierInvoiceCreate({
         igst: roundGstMoneyHalfToEven(sameIgst),
       };
     },
-    [],
+    [isReversal],
   );
 
   /** Strict: header CGST/SGST/IGST must equal charge-level GST overall. */
   const validateHeaderGstMatchesCharges = useCallback(
     (values: SupplierInvoiceFormValues): boolean => {
       if (!showGstTax) return true;
-      const totals = sumChargesGstTotals(values.charges_data ?? []);
+      const totals = sumChargesGstTotals(
+        values.charges_data ?? [],
+        values.type,
+      );
       const headerCgst = roundGstMoneyHalfToEven(
         parseNum(values.cgst_amount) ?? 0,
       );
@@ -5304,7 +5313,7 @@ export default function SupplierInvoiceCreate({
         return;
       }
 
-      if (!validateHeaderGstMatchesCharges(form.values)) {
+      if (!isReversal && !validateHeaderGstMatchesCharges(form.values)) {
         return;
       }
 
