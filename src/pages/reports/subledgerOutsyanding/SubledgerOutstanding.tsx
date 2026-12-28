@@ -269,15 +269,11 @@ export default function AgingOutstanding() {
     }
 
     if (branchScopeMode === "country" && form.values.country_id) {
+      filters.country_id = form.values.country_id;
       const codes = branchCodesForCountry(form.values.country_id);
-      if (!codes.length) {
-        ToastNotification({
-          type: "error",
-          message: "No branches found for the selected country.",
-        });
-        return;
+      if (codes.length) {
+        filters.branch_codes = codes;
       }
-      filters.branch_codes = codes;
     } else {
       filters.branch_code = form.values.branch_code?.trim() ?? "";
     }
