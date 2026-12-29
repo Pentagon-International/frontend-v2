@@ -23,6 +23,10 @@ import {
 import { useIsAdminUser } from "../../../hooks/useIsAdminUser";
 import { usePackageTypeOptions } from "../../../hooks/usePackageTypeOptions";
 import {
+  normalizePackageTypeCode,
+  type PackageTypeOption,
+} from "../../../utils/packageTypeOptions";
+import {
   Dropdown,
   SearchableSelect,
   SingleDateInput,
@@ -156,6 +160,8 @@ interface ContainerDetail {
   no_of_packages?: number;
   packages?: number;
   package_type?: string;
+  package_type_code?: string | null;
+  package_type_name?: string;
   gross_weight?: string;
   gross_weight_kgs?: number;
   volume?: string;
@@ -433,6 +439,31 @@ interface ContainerTypeOption {
   container_code: string;
   container_name: string;
   alias_code?: string;
+}
+
+/** Map extract/alias/name text to Container Type Master code. */
+function resolveContainerTypeCodeFromMaster(
+  raw: unknown,
+  containerTypes: ContainerTypeOption[],
+): string {
+  const text = String(raw ?? "").trim();
+  if (!text || !containerTypes.length) return "";
+  const lower = text.toLowerCase();
+  const hit = containerTypes.find((ct) => {
+    const code = String(ct.container_code ?? "").trim();
+    const alias = String(ct.alias_code ?? "").trim();
+    const name = String(ct.container_name ?? "").trim();
+    return (
+      (code && code.toLowerCase() === lower) ||
+      (alias && alias.toLowerCase() === lower) ||
+      (name && name.toLowerCase() === lower)
+    );
+  });
+  return hit ? String(hit.container_code).trim() : "";
+}
+
+function containerTypeRaw(row: ContainerDetail): unknown {
+  return row.container_type_input ?? row.container_type ?? "";
 }
 
 type ModalState =
@@ -797,6 +828,84 @@ function fv(val: unknown): string | null {
   return String(val);
 }
 
+/** Map extract/booking package type text to Package Type Master code. */
+function resolvePackageTypeCodeFromMaster(
+  raw: unknown,
+  options: PackageTypeOption[],
+): string {
+  const text = String(raw ?? "").trim();
+  if (!text || !options.length) return "";
+  const lower = text.toLowerCase();
+  const byCode = options.find((o) => o.value.toLowerCase() === lower);
+  if (byCode) return byCode.value;
+  const byName = options.find((o) => o.name.toLowerCase() === lower);
+  if (byName) return byName.value;
+  const byLabel = options.find((o) => o.label.toLowerCase() === lower);
+  if (byLabel) return byLabel.value;
+  const spaced = normalizePackageTypeCode(text);
+  if (spaced && spaced !== text) {
+    const hit = options.find(
+      (o) => o.value.toLowerCase() === spaced.toLowerCase(),
+    );
+    if (hit) return hit.value;
+  }
+  const compact = text.match(/^([A-Za-z0-9]+)-(.+)$/);
+  if (compact) {
+    const hit = options.find(
+      (o) => o.value.toLowerCase() === compact[1].toLowerCase(),
+    );
+    if (hit) return hit.value;
+  }
+  return "";
+}
+
+function cargoPackageTypeCandidates(
+  cargo: ContainerDetail | Record<string, unknown>,
+): unknown[] {
+  return [
+    cargo.package_type_code,
+    cargo.package_type,
+    cargo.package_type_name,
+    (cargo as { package_type_id?: unknown }).package_type_id,
+  ];
+}
+
+function resolveCargoPackageTypeCode(
+  cargo: ContainerDetail | Record<string, unknown>,
+  options: PackageTypeOption[],
+): string {
+  for (const raw of cargoPackageTypeCandidates(cargo)) {
+    const code = resolvePackageTypeCodeFromMaster(raw, options);
+    if (code) return code;
+  }
+  return "";
+}
+
+function cargoHasPackageTypeValue(
+  cargo: ContainerDetail | Record<string, unknown>,
+): boolean {
+  return cargoPackageTypeCandidates(cargo).some(
+    (raw) => String(raw ?? "").trim() !== "",
+  );
+}
+
+function applyResolvedPackageType<T extends Record<string, unknown>>(
+  cargo: T,
+  options: PackageTypeOption[],
+): T {
+  if (!options.length) return cargo;
+  const code = resolveCargoPackageTypeCode(cargo, options);
+  if (code) {
+    return { ...cargo, package_type: code, package_type_code: code };
+  }
+  if (cargoHasPackageTypeValue(cargo)) {
+    const next = { ...cargo };
+    next.package_type_code = null;
+    return next;
+  }
+  return cargo;
+}
+
 /** Form / job-create field gaps the user must fix (missing or invalid masters). */
 type FormFieldIssue = {
   fieldKey: string;
@@ -900,10 +1009,7 @@ function collectPayloadFormIssues(
     !!code &&
     carriers.some((x) => x.alias_code === code || x.carrier_code === code);
   const containerOk = (code?: string) =>
-    !!code &&
-    containerTypes.some(
-      (x) => x.alias_code === code || x.container_code === code,
-    );
+    !!resolveContainerTypeCodeFromMaster(code, containerTypes);
 
   // Align with Import Job create required policy (master + carrier + house + cargo)
   for (const label of getMasterHeaderMissingFields(OCEAN_IMPORT_JOB_CTX, {
@@ -1920,14 +2026,30 @@ const PayloadFormBody: FC<{
     return out;
   }, [packageTypeOptions]);
 
+  const containerTypeSelectData = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    for (const ct of containerTypes) {
+      const value = String(ct.container_code ?? "").trim();
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      out.push({
+        value,
+        label: String(ct.container_name || value),
+      });
+    }
+    return out;
+  }, [containerTypes]);
+
   const resolvePort = (code?: string) =>
     ports.find((pt) => pt.alias_code === code || pt.port_code === code);
   const resolveCarrier = (code?: string) =>
     carriers.find((c) => c.alias_code === code || c.carrier_code === code);
-  const resolveContainerType = (code?: string) =>
-    containerTypes.find(
-      (ct) => ct.alias_code === code || ct.container_code === code,
-    );
+  const resolveContainerType = (code?: string) => {
+    const resolved = resolveContainerTypeCodeFromMaster(code, containerTypes);
+    if (!resolved) return undefined;
+    return containerTypes.find((ct) => ct.container_code === resolved);
+  };
 
   const PortCodeView: FC<{
     label: string;
@@ -2341,17 +2463,30 @@ const PayloadFormBody: FC<{
                       style={{ overflow: "visible" }}
                     >
                       {onContainerDetailChange ? (
-                        <ContainerTypeSearch
+                        <Dropdown
+                          placeholder="Container Type"
+                          searchable
+                          clearable
+                          dropdownZIndex={10000}
+                          data={containerTypeSelectData}
                           value={
-                            c.container_type_input ?? c.container_type ?? ""
+                            resolveContainerTypeCodeFromMaster(
+                              containerTypeRaw(c),
+                              containerTypes,
+                            ) || null
                           }
-                          containerTypes={containerTypes}
-                          onChange={(code) => onContainerDetailChange(i, code)}
-                          onFix={onFixContainerType}
+                          onChange={(code) =>
+                            onContainerDetailChange(i, code || "")
+                          }
                         />
                       ) : (
                         <ContainerTypeView
-                          code={c.container_type_input ?? c.container_type}
+                          code={
+                            resolveContainerTypeCodeFromMaster(
+                              containerTypeRaw(c),
+                              containerTypes,
+                            ) || String(containerTypeRaw(c) ?? "")
+                          }
                           onFix={onFixContainerType}
                         />
                       )}
@@ -3046,29 +3181,13 @@ const PayloadFormBody: FC<{
                                         placeholder="Package Type"
                                         searchable
                                         clearable
-                                        data={(() => {
-                                          const current = String(
-                                            c.package_type ?? "",
-                                          ).trim();
-                                          if (
-                                            current &&
-                                            !packageTypeSelectData.some(
-                                              (d) => d.value === current,
-                                            )
-                                          ) {
-                                            return [
-                                              ...packageTypeSelectData,
-                                              {
-                                                value: current,
-                                                label: current,
-                                              },
-                                            ];
-                                          }
-                                          return packageTypeSelectData;
-                                        })()}
+                                        dropdownZIndex={10000}
+                                        data={packageTypeSelectData}
                                         value={
-                                          String(c.package_type ?? "").trim() ||
-                                          null
+                                          resolveCargoPackageTypeCode(
+                                            c,
+                                            packageTypeOptions,
+                                          ) || null
                                         }
                                         onChange={(code) =>
                                           onHousingCargoChange(
@@ -3084,7 +3203,21 @@ const PayloadFormBody: FC<{
                                       )}
                                     </td>
                                   ) : (
-                                    cell("package_type", c.package_type, true)
+                                    cell(
+                                      "package_type",
+                                      (() => {
+                                        const code =
+                                          resolveCargoPackageTypeCode(
+                                            c,
+                                            packageTypeOptions,
+                                          );
+                                        const opt = packageTypeOptions.find(
+                                          (o) => o.value === code,
+                                        );
+                                        return opt?.label || c.package_type;
+                                      })(),
+                                      true,
+                                    )
                                   )}
                                   {cell(
                                     "chargeable_weight",
@@ -3142,6 +3275,7 @@ const PayloadModal: FC<PayloadModalProps> = ({
   onRefreshList,
 }) => {
   const isAdmin = useIsAdminUser();
+  const packageTypeOptions = usePackageTypeOptions();
   // ── FIX 1: Seed editData immediately from inlineRecord — no race condition ──
   const initPayload = useCallback((): PayloadData => {
     return inlineRecord?.api_payload ?? inlineRecord?.extracted_data ?? {};
@@ -3538,8 +3672,8 @@ const PayloadModal: FC<PayloadModalProps> = ({
         : [];
       containers[idx] = {
         ...containers[idx],
-        container_type: code,
         container_type_input: code,
+        container_type: code,
       };
       return { ...prev, container_details: containers };
     });
@@ -3568,7 +3702,10 @@ const PayloadModal: FC<PayloadModalProps> = ({
           row.packages = row.no_of_packages;
         }
         if (field === "container_no") row.container_number = val;
-        if (field === "package_type") row.package_type = val;
+        if (field === "package_type") {
+          row.package_type = val;
+          row.package_type_code = val || null;
+        }
         cargo[cargoIdx] = row;
         house.cargo_details = cargo;
         housing[houseIdx] = house;
@@ -3664,9 +3801,36 @@ const PayloadModal: FC<PayloadModalProps> = ({
           // keep existing house on fetch failure
         }
       }
+      for (let i = 0; i < housing.length; i++) {
+        if (!Array.isArray(housing[i]?.cargo_details)) continue;
+        housing[i] = {
+          ...housing[i],
+          cargo_details: housing[i].cargo_details!.map((cargo) =>
+            applyResolvedPackageType(
+              cargo as ContainerDetail & Record<string, unknown>,
+              packageTypeOptions,
+            ),
+          ),
+        };
+      }
+      const containerDetails = Array.isArray(editData.container_details)
+        ? (editData.container_details as ContainerDetail[]).map((row) => {
+            const code = resolveContainerTypeCodeFromMaster(
+              containerTypeRaw(row),
+              containerTypes,
+            );
+            const next = { ...row };
+            // Job-create treats container_type as a PK. Persist the master code
+            // on container_type_input only (same as the Import Job page).
+            delete next.container_type;
+            if (code) next.container_type_input = code;
+            return next;
+          })
+        : editData.container_details;
       const payload: PayloadData = {
         ...editData,
         housing_details: housing,
+        container_details: containerDetails,
         booking_ids: housing.map((h) => h.booking_id ?? null),
       };
       setEditData(payload);
@@ -5053,10 +5217,7 @@ const ContainerTypeFixModal: FC<{
     : [];
 
   const isInvalid = (code?: string) =>
-    !!code &&
-    !containerTypes.some(
-      (ct) => ct.alias_code === code || ct.container_code === code,
-    );
+    !!code && !resolveContainerTypeCodeFromMaster(code, containerTypes);
 
   const invalidContainers = containers
     .map((c, i) => ({

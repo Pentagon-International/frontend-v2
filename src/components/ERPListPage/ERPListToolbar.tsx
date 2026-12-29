@@ -58,7 +58,16 @@ export function ERPListToolbar({
             WebkitOverflowScrolling: "touch",
           }}
         >
-          <Flex align="center" gap={20} wrap="nowrap" style={{ flexShrink: 0 }}>
+          <Flex
+            align="center"
+            gap={20}
+            wrap="nowrap"
+            style={{
+              flexShrink: wrap ? 1 : 0,
+              minWidth: wrap ? 0 : undefined,
+              maxWidth: wrap ? "100%" : undefined,
+            }}
+          >
             {leading}
           </Flex>
 
