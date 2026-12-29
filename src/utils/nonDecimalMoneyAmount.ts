@@ -234,28 +234,23 @@ export function clampCurrencyMoneyAmountBound(
 }
 
 /**
- * GST amount rounding: 2 decimal places, half-to-even (banker's rounding).
- * Matches Python/Decimal ROUND_HALF_EVEN used by many GST backends:
- * e.g. 37253.25 × 18% = 6705.585 → 6705.58 (half-up would yield 6705.59).
+ * GST amount rounding: always 2 decimal places.
+ * Uses the third decimal only — 0–4 keeps the first two digits,
+ * 5–9 rounds the second decimal up.
+ * e.g. 12.344 → 12.34, 12.345 → 12.35, 6705.585 → 6705.59.
+ * Independent of Vietnam whole-number mode.
  */
-export function roundGstMoneyHalfToEven(value: number): number {
+export function roundGstMoneyHalfUp(value: number): number {
   if (!Number.isFinite(value)) return value;
   const sign = value < 0 ? -1 : 1;
-  // Stabilize binary float noise before detecting exact midpoints (.xx5).
-  const abs = parseFloat(Math.abs(value).toFixed(6));
-  const scaled = abs * 100;
-  const floor = Math.floor(scaled + 1e-9);
-  const frac = scaled - floor;
-  let whole: number;
-  if (frac > 0.5 + 1e-9) {
-    whole = floor + 1;
-  } else if (frac < 0.5 - 1e-9) {
-    whole = floor;
-  } else {
-    // Exactly halfway → nearest even hundredth.
-    whole = floor % 2 === 0 ? floor : floor + 1;
-  }
-  return (sign * whole) / 100;
+  // Stabilize IEEE-754 noise so values like 8.575 are not read as 8.574999...
+  const [intPart, frac = ""] = Math.abs(value).toFixed(8).split(".");
+  const first = Number(frac[0] ?? "0");
+  const second = Number(frac[1] ?? "0");
+  const third = Number(frac[2] ?? "0");
+  let hundredths = Number(intPart) * 100 + first * 10 + second;
+  if (third >= 5) hundredths += 1;
+  return (sign * hundredths) / 100;
 }
 
 export function clampGstMoneyAmount(
@@ -264,7 +259,7 @@ export function clampGstMoneyAmount(
   if (value === null || value === undefined) return null;
   const n = Number(value);
   if (!Number.isFinite(n)) return null;
-  return roundGstMoneyHalfToEven(n);
+  return roundGstMoneyHalfUp(n);
 }
 
 export function formatGstMoneyAmount(
@@ -282,5 +277,5 @@ export function roundGstMoneyToDecimals(
   if (value === "") return undefined;
   const num = typeof value === "string" ? parseFloat(value) : value;
   if (!Number.isFinite(num)) return undefined;
-  return roundGstMoneyHalfToEven(num);
+  return roundGstMoneyHalfUp(num);
 }

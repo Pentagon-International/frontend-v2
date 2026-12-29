@@ -78,6 +78,7 @@ import {
 import dayjs from "dayjs";
 import {
   bindMoneyWholeNumberMode,
+  clampGstMoneyAmount,
   clampMoneyAmountBound,
   formatMoneyAmountForUi,
   getAmountDecimalScale,
@@ -493,9 +494,10 @@ function recalculatePrqChargeRowAmounts(charge: {
   if (isChargeTdsRow(charge) || isChargeTaxRow(charge)) {
     const amount = charge.amount ?? null;
     const roe = charge.roe;
+    const roundLocal = isChargeTaxRow(charge) ? clampGstMoneyAmount : clampAmount;
     const amount_in_local =
       amount != null && roe != null && roe > 0
-        ? clampAmount(amount * roe)
+        ? roundLocal(amount * roe)
         : (charge.amount_in_local ?? null);
     return { amount, amount_in_local };
   }
@@ -1330,9 +1332,13 @@ function mapPaymentRequestChargeToPayload(
   // so partial update clears stale same-row GST. Omitting leaves old values in DB.
   const clearSameRowGst =
     !isChargeTaxRow(c) && !isChargeTdsRow(c) && sac === "";
-  const gstPayload = (value: number | null | undefined): number | null => {
+  const gstRatePayload = (value: number | null | undefined): number | null => {
     if (clearSameRowGst || value == null) return null;
     return formatPaymentRequestPayloadAmount(value) ?? null;
+  };
+  const gstAmountPayload = (value: number | null | undefined): number | null => {
+    if (clearSameRowGst || value == null) return null;
+    return clampGstMoneyAmount(value);
   };
 
   return {
@@ -1362,12 +1368,12 @@ function mapPaymentRequestChargeToPayload(
     local_amount: formatPaymentRequestPayloadAmount(c.amount_in_local),
     // String field: "" clears SAC.
     sac_code: sac,
-    igst: gstPayload(c.igst),
-    cgst: gstPayload(c.cgst),
-    sgst: gstPayload(c.sgst),
-    igst_rate: gstPayload(c.igst_rate),
-    cgst_rate: gstPayload(c.cgst_rate),
-    sgst_rate: gstPayload(c.sgst_rate),
+    igst: gstAmountPayload(c.igst),
+    cgst: gstAmountPayload(c.cgst),
+    sgst: gstAmountPayload(c.sgst),
+    igst_rate: gstRatePayload(c.igst_rate),
+    cgst_rate: gstRatePayload(c.cgst_rate),
+    sgst_rate: gstRatePayload(c.sgst_rate),
   };
 }
 
@@ -1408,11 +1414,11 @@ function mapApiChargeToChargeItem(
     tax_code: c.sac_code ?? "",
     tax: c.tax === true || c.tax === "true" ? "true" : "false",
     igst_rate: parseOptionalGstNumber(c.igst_rate),
-    igst: parseOptionalGstNumber(c.igst),
+    igst: clampGstMoneyAmount(parseOptionalGstNumber(c.igst)),
     cgst_rate: parseOptionalGstNumber(c.cgst_rate),
-    cgst: parseOptionalGstNumber(c.cgst),
+    cgst: clampGstMoneyAmount(parseOptionalGstNumber(c.cgst)),
     sgst_rate: parseOptionalGstNumber(c.sgst_rate),
-    sgst: parseOptionalGstNumber(c.sgst),
+    sgst: clampGstMoneyAmount(parseOptionalGstNumber(c.sgst)),
     Dr_Cr: drCr,
     is_tax: (c as { is_tax?: boolean | null }).is_tax === true,
     is_tax_row: isChargeTaxRow({
@@ -3379,6 +3385,7 @@ function PaymentRequest() {
             String(totalAmountRaw).trim() !== ""
               ? Number(totalAmountRaw)
               : null;
+          const gstAmount = clampGstMoneyAmount(totalAmount);
           const roeRaw = item.roe;
           const roeValue =
             roeRaw !== undefined &&
@@ -3414,9 +3421,11 @@ function PaymentRequest() {
             currency: currencyCode,
             currency_id: currencyId,
             roe: roeValue,
-            amount: totalAmount,
+            amount: gstAmount,
             amount_in_local:
-              totalAmount != null ? totalAmount * roeValue : null,
+              gstAmount != null
+                ? clampGstMoneyAmount(gstAmount * roeValue)
+                : null,
             is_tax: item.is_tax === true,
             is_tax_row: true,
           };
@@ -6561,7 +6570,8 @@ function PaymentRequest() {
                           <NumberInput
                             placeholder="CGST"
                             hideControls
-                            decimalScale={amountDecimalScale}
+                            decimalScale={2}
+                            fixedDecimalScale
                             {...getAmountNumberInputFormatProps()}
                             readOnly
                             value={
@@ -6585,7 +6595,8 @@ function PaymentRequest() {
                           <NumberInput
                             placeholder="SGST"
                             hideControls
-                            decimalScale={amountDecimalScale}
+                            decimalScale={2}
+                            fixedDecimalScale
                             {...getAmountNumberInputFormatProps()}
                             readOnly
                             value={
@@ -6609,7 +6620,8 @@ function PaymentRequest() {
                           <NumberInput
                             placeholder="IGST"
                             hideControls
-                            decimalScale={amountDecimalScale}
+                            decimalScale={2}
+                            fixedDecimalScale
                             {...getAmountNumberInputFormatProps()}
                             readOnly
                             value={

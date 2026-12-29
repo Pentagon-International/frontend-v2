@@ -3,7 +3,10 @@
  * PRQ cost fields use amount_per_unit (cost/unit) and amount (total cost).
  */
 
-import { clampMoneyAmountBound } from "./nonDecimalMoneyAmount";
+import {
+  clampGstMoneyAmount,
+  clampMoneyAmountBound,
+} from "./nonDecimalMoneyAmount";
 
 export type ChargeSourceForPrqPrefill = {
   charge_id?: number | null;
@@ -66,6 +69,12 @@ function toNumOrNull(value: unknown): number | null {
 function clampPrqAmount(value: number | null | undefined): number | null {
   if (value == null || !Number.isFinite(value)) return null;
   return clampMoneyAmountBound(value);
+}
+
+/** CGST/SGST/IGST: always 2 dp, rounded by the third decimal. */
+function clampPrqGstAmount(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return clampGstMoneyAmount(value);
 }
 
 /** Cost/unit for PRQ — house charges use unit_cost; estimates use cost_per_unit. */
@@ -500,15 +509,15 @@ export function computePrqSameRowGstAmounts(
   const igstAmt =
     sameState || igstRate <= 0
       ? 0
-      : clampPrqAmount((taxBase * Number(igstRate)) / 100);
+      : clampPrqGstAmount((taxBase * Number(igstRate)) / 100);
   const cgstAmt =
     !sameState || cgstRate <= 0
       ? 0
-      : clampPrqAmount((taxBase * Number(cgstRate)) / 100);
+      : clampPrqGstAmount((taxBase * Number(cgstRate)) / 100);
   const sgstAmt =
     !sameState || sgstRate <= 0
       ? 0
-      : clampPrqAmount((taxBase * Number(sgstRate)) / 100);
+      : clampPrqGstAmount((taxBase * Number(sgstRate)) / 100);
   return {
     igst_rate: sameState ? 0 : igstRate,
     cgst_rate: sameState ? cgstRate : 0,
@@ -692,9 +701,9 @@ export function splitPrqChargesForSupplierInvoiceAgentInv(
   }
 
   const actualTotal = hasActualRow ? clampPrqAmount(actualSum) : null;
-  cgst_amount = clampPrqAmount(cgst_amount);
-  sgst_amount = clampPrqAmount(sgst_amount);
-  igst_amount = clampPrqAmount(igst_amount);
+  cgst_amount = clampPrqGstAmount(cgst_amount);
+  sgst_amount = clampPrqGstAmount(sgst_amount);
+  igst_amount = clampPrqGstAmount(igst_amount);
   const hasGstRows =
     cgst_amount != null || sgst_amount != null || igst_amount != null;
 
@@ -713,9 +722,9 @@ export function splitPrqChargesForSupplierInvoiceAgentInv(
     return {
       taxable_amount: actualTotal,
       non_taxable_amount: null,
-      cgst_amount: clampPrqAmount(sameRowCgst),
-      sgst_amount: clampPrqAmount(sameRowSgst),
-      igst_amount: clampPrqAmount(sameRowIgst),
+      cgst_amount: clampPrqGstAmount(sameRowCgst),
+      sgst_amount: clampPrqGstAmount(sameRowSgst),
+      igst_amount: clampPrqGstAmount(sameRowIgst),
       charges: carriedCharges,
     };
   }

@@ -84,7 +84,7 @@ import {
   formatMoneyAmountForUi,
   getAmountDecimalScale,
   isVietnamBranchFromUser,
-  roundGstMoneyHalfToEven,
+  roundGstMoneyHalfUp,
   roundGstMoneyToDecimals,
   roundLocalMoneyToDecimals,
 } from "../../../utils/nonDecimalMoneyAmount";
@@ -435,7 +435,7 @@ function toLocalAmount(
   return rounded == null || !Number.isFinite(rounded) ? null : rounded;
 }
 
-/** CGST/SGST/IGST: always 2 dp with half-to-even (never Vietnam whole numbers). */
+/** CGST/SGST/IGST: always 2 dp, rounded by the third decimal. */
 function toGstAmount(
   value: number | string | null | undefined,
 ): number | null {
@@ -589,7 +589,7 @@ function computeSameRowGstAmounts(
   const cgstRate = rates.cgst ?? 0;
   const sgstRate = rates.sgst ?? 0;
   const sameState = rates.same_state;
-  // Tax base: normal 2 dp. GST amounts: half-to-even so 6705.585 → 6705.58.
+  // Tax base: normal 2 dp. GST amounts: third decimal 5–9 rounds up (6705.585 → 6705.59).
   const taxBase = clampAmount(localAmount) ?? 0;
   const igstAmt =
     sameState || igstRate <= 0
@@ -1031,7 +1031,7 @@ async function enrichChargesWithSameRowGst(
       if (!sac) {
         return { ...synced, ...EMPTY_SAME_ROW_GST };
       }
-      // Display-round local first; GST itself uses half-to-even in computeSameRowGstAmounts.
+      // Display-round local first; GST itself uses third-decimal rounding in computeSameRowGstAmounts.
       const local = clampAmount(synced.amount_in_local ?? 0) ?? 0;
       if (hasSez) {
         return { ...synced, ...computeSameRowGstAmounts(local, zeroRates) };
@@ -4196,7 +4196,7 @@ export default function SupplierInvoiceCreate({
               igst_rate: clearIndiaSameRowGst
                 ? null
                 : formatAmountToTwoDecimals(c.igst_rate ?? 0),
-              // India GST: half-to-even 2 dp; overseas VAT: local amount rounding.
+              // India GST: 2 dp rounded by the third decimal; overseas VAT: local amount rounding.
               igst: clearIndiaSameRowGst
                 ? null
                 : includeIndiaSameRowGst
@@ -4589,22 +4589,22 @@ export default function SupplierInvoiceCreate({
       // Prefer same-row when present (matches unposted live header sync).
       if (hasSameRowGst) {
         return {
-          cgst: roundGstMoneyHalfToEven(sameCgst),
-          sgst: roundGstMoneyHalfToEven(sameSgst),
-          igst: roundGstMoneyHalfToEven(sameIgst),
+          cgst: roundGstMoneyHalfUp(sameCgst),
+          sgst: roundGstMoneyHalfUp(sameSgst),
+          igst: roundGstMoneyHalfUp(sameIgst),
         };
       }
       if (hasGstBreakupRows) {
         return {
-          cgst: roundGstMoneyHalfToEven(rowCgst),
-          sgst: roundGstMoneyHalfToEven(rowSgst),
-          igst: roundGstMoneyHalfToEven(rowIgst),
+          cgst: roundGstMoneyHalfUp(rowCgst),
+          sgst: roundGstMoneyHalfUp(rowSgst),
+          igst: roundGstMoneyHalfUp(rowIgst),
         };
       }
       return {
-        cgst: roundGstMoneyHalfToEven(sameCgst),
-        sgst: roundGstMoneyHalfToEven(sameSgst),
-        igst: roundGstMoneyHalfToEven(sameIgst),
+        cgst: roundGstMoneyHalfUp(sameCgst),
+        sgst: roundGstMoneyHalfUp(sameSgst),
+        igst: roundGstMoneyHalfUp(sameIgst),
       };
     },
     [isReversal],
@@ -4618,15 +4618,9 @@ export default function SupplierInvoiceCreate({
         values.charges_data ?? [],
         values.type,
       );
-      const headerCgst = roundGstMoneyHalfToEven(
-        parseNum(values.cgst_amount) ?? 0,
-      );
-      const headerSgst = roundGstMoneyHalfToEven(
-        parseNum(values.sgst_amount) ?? 0,
-      );
-      const headerIgst = roundGstMoneyHalfToEven(
-        parseNum(values.igst_amount) ?? 0,
-      );
+      const headerCgst = roundGstMoneyHalfUp(parseNum(values.cgst_amount) ?? 0);
+      const headerSgst = roundGstMoneyHalfUp(parseNum(values.sgst_amount) ?? 0);
+      const headerIgst = roundGstMoneyHalfUp(parseNum(values.igst_amount) ?? 0);
       if (
         headerCgst !== totals.cgst ||
         headerSgst !== totals.sgst ||
