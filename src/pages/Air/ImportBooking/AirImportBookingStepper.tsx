@@ -47,6 +47,8 @@ import {
 import { useNavigate } from "react-router-dom";
 import { postAPICall } from "../../../service/postApiCall";
 import { putAPICall } from "../../../service/putApiCall";
+import { checkHouseNumber } from "../../../utils/checkBookingNumbers";
+import { getServerErrorMessage } from "../../../utils/apiErrorMessage";
 import { Dropdown, PartyAddressField, ToastNotification } from "../../../components";
 import { useQuery } from "@tanstack/react-query";
 import { URL } from "../../../api/serverUrls";
@@ -2752,6 +2754,43 @@ const AirImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
     isFromQuotationFlow,
   ]);
 
+  const formValuesRef = useRef(form.values);
+  formValuesRef.current = form.values;
+
+  // The same house number cannot be used twice for one agent.
+  // Shows the error under the field and returns it.
+  const validateHouseNo = async (
+    agentCode: string,
+  ): Promise<string | null> => {
+    const houseno = form.values.houseno;
+    if (!houseno.trim() || !agentCode) {
+      form.clearFieldError("houseno");
+      return null;
+    }
+    const error = await checkHouseNumber({
+      bookingId: isEditMode ? jobData?.id : null,
+      service: form.values.service,
+      houseno,
+      destination_agent_code: agentCode,
+    });
+    // Ignore the answer if the number or agent was changed meanwhile
+    if (
+      formValuesRef.current.houseno !== houseno ||
+      formValuesRef.current.destination_agent_code !== agentCode
+    ) {
+      return null;
+    }
+    if (error) form.setFieldError("houseno", error);
+    else form.clearFieldError("houseno");
+    return error;
+  };
+
+  // The agent is in the second tab, so also show a message there
+  const handleAgentChangeHouseCheck = async (agentCode: string) => {
+    const error = await validateHouseNo(agentCode);
+    if (error) ToastNotification({ type: "error", message: error });
+  };
+
   const handleSubmit = async () => {
     try {
       // Set loading state
@@ -2803,6 +2842,18 @@ const AirImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
       }
 
       if (!validateChargesRoe()) {
+        setIsSubmitting(false);
+        return;
+      }
+
+      const houseNoError = await validateHouseNo(
+        form.values.destination_agent_code,
+      );
+      if (houseNoError) {
+        ToastNotification({ type: "error", message: houseNoError });
+        // The house number is in the first tab
+        setActive(0);
+        onStepChange?.(0);
         setIsSubmitting(false);
         return;
       }
@@ -3059,9 +3110,12 @@ const AirImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
     } catch (error) {
       console.error("Error submitting form:", error);
       ToastNotification({
-        message: isEditMode
-          ? "Failed to update import shipment. Please try again."
-          : "Failed to create import shipment. Please try again.",
+        message: getServerErrorMessage(
+          error,
+          isEditMode
+            ? "Failed to update import shipment. Please try again."
+            : "Failed to create import shipment. Please try again.",
+        ),
         type: "error",
       });
     } finally {
@@ -3858,6 +3912,9 @@ const AirImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
                     onChange={(e) => {
                       form.setFieldValue("houseno", e.target.value);
                     }}
+                    onBlur={() =>
+                      void validateHouseNo(form.values.destination_agent_code)
+                    }
                     error={form.errors.houseno}
                   />
                 </Grid.Col>
@@ -4771,6 +4828,7 @@ const AirImportBookingStepper: React.FC<ImportShipmentStepperProps> = ({
                     onChange={(value, selectedData, originalData) => {
                       const newValue = value || "";
                       form.setFieldValue("destination_agent_code", newValue);
+                      void handleAgentChangeHouseCheck(newValue);
 
                       if (!newValue) {
                         setDestinationAgentDisplayName(null);

@@ -26,6 +26,7 @@ import {
 import { useListFilterStore } from "../../store/listFilterStore";
 import useDateFormat from "../../hooks/useDateFormat";
 import { downloadDsrCsv } from "../../utils/dsrCsvDownload";
+import { getServerErrorMessage } from "../../utils/apiErrorMessage";
 
 const LIST_KEY = "AIR_IMPORT_DSR";
 
@@ -641,6 +642,8 @@ export default function AirImportDsr() {
         eta?: string;
       }> = [];
 
+      // Same order as `updates`, to match the API result of each row
+      const updatedRows: AirImportDsrRow[] = [];
       let skippedNoIds = 0;
       for (const row of airImportDsrRows) {
         const ids = getAirImportDsrIdsFromSource(row.__source);
@@ -674,6 +677,7 @@ export default function AirImportDsr() {
           house_id: ids.house_id,
           ...changed,
         });
+        updatedRows.push(row);
       }
 
       if (updates.length === 0) {
@@ -682,15 +686,56 @@ export default function AirImportDsr() {
         return;
       }
 
-      await apiCallProtected.patch(URL.airImportBooked, {
+      const response = (await apiCallProtected.patch(URL.airImportBooked, {
         service_type: "import",
         updates,
+      })) as {
+        data?: Array<{ index?: number; success?: boolean; message?: string }>;
+      };
+
+      // The API answers success for the whole request, with a result for each row
+      const results = Array.isArray(response?.data) ? response.data : [];
+      const failed = results.filter((result) => result?.success === false);
+      if (failed.length === 0) {
+        toast.success("Air import DSR updated");
+        void fetchAirImportDsrData();
+        return;
+      }
+
+      // Rejected rows keep what the user typed, so it can be corrected
+      const failedIndexes = new Set(failed.map((result) => result.index));
+      updatedRows.forEach((row, index) => {
+        if (failedIndexes.has(index)) return;
+        airImportDsrOriginalEditableRef.current.set(
+          getAirImportDsrIdentityKeyFromRow(row),
+          {
+            status: row.status,
+            ref_number: row.ref_number,
+            hawb: row.hawb,
+            mawb: row.mawb,
+            etd: row.etd,
+            eta: row.eta,
+          },
+        );
       });
-      toast.success("Air import DSR updated");
-      void fetchAirImportDsrData();
+
+      const savedCount = updatedRows.length - failed.length;
+      if (savedCount > 0) toast.success(`${savedCount} row(s) updated`);
+      toast.error(
+        failed
+          .map((result) => {
+            const row = updatedRows[result.index ?? -1];
+            const message = result.message || "Could not be updated.";
+            return row ? `${message}` : message;
+          })
+          .join("\n"),
+        { duration: 8000, style: { whiteSpace: "pre-line" } },
+      );
     } catch (error) {
       console.error("Failed to submit air import DSR updates:", error);
-      toast.error("Failed to submit Air import DSR updates");
+      toast.error(
+        getServerErrorMessage(error, "Failed to submit Air import DSR updates"),
+      );
     } finally {
       setIsSubmittingAirImportDsr(false);
     }
