@@ -550,6 +550,36 @@ const reversalNonEditableStyles = {
   label: fieldStyles.label,
 };
 
+/** Party row fields still missing. 0 counts as a missing amount. TDS rows are not checked. */
+function getMissingPartyFields(row: DetailRow): {
+  account: boolean;
+  amount: boolean;
+  localAmount: boolean;
+} {
+  if (isDetailTdsRow(row)) {
+    return { account: false, amount: false, localAmount: false };
+  }
+  return {
+    account:
+      !String(row.customer_code ?? "").trim() &&
+      !String(row.account_code ?? "").trim(),
+    amount: !row.amount,
+    localAmount: !row.local_amount,
+  };
+}
+
+/** Same field styles with a red border when a required party field is missing. */
+function withRequiredBorder<T extends { input: object }>(
+  styles: T,
+  showError: boolean,
+) {
+  if (!showError) return styles;
+  return {
+    ...styles,
+    input: { ...styles.input, borderColor: "var(--mantine-color-error)" },
+  };
+}
+
 // Parse document_date from API (DD-MM-YYYY or YYYY-MM-DD) to Date
 function parseDocumentDate(value: string | null | undefined): Date | null {
   if (value == null || String(value).trim() === "") return null;
@@ -2087,6 +2117,24 @@ export default function ReceiptCreate({
     return fd;
   };
 
+  /** Marks missing top amounts and party row fields; returns false when any is missing. */
+  const validateRequiredAmounts = (values: ReceiptFormValues): boolean => {
+    let valid = true;
+    const markMissing = (path: string) => {
+      form.setFieldError(path, true);
+      valid = false;
+    };
+    if (!values.amount) markMissing("amount");
+    if (!values.local_amount) markMissing("local_amount");
+    (values.details ?? []).forEach((row, idx) => {
+      const missing = getMissingPartyFields(row);
+      if (missing.account) markMissing(`details.${idx}.customer_code`);
+      if (missing.amount) markMissing(`details.${idx}.amount`);
+      if (missing.localAmount) markMissing(`details.${idx}.local_amount`);
+    });
+    return valid;
+  };
+
   const handleSubmit = async (values: ReceiptFormValues) => {
     // Posted documents: only Cheque Cleared Date may be updated via PATCH.
     const postedStatus = String(saveResponse?.status ?? "").toUpperCase();
@@ -2228,6 +2276,8 @@ export default function ReceiptCreate({
         return;
       }
     }
+
+    if (!validateRequiredAmounts(values)) return;
 
     const hasAdjustments = (values.adjustments ?? []).some((a) => {
       const hasAmounts =
@@ -2628,6 +2678,7 @@ export default function ReceiptCreate({
       });
       return;
     }
+    if (!validateRequiredAmounts(form.values)) return;
     setIsPosting(true);
     try {
       const payload = buildReversalPayload(form.values, {
@@ -2683,6 +2734,7 @@ export default function ReceiptCreate({
       });
       return;
     }
+    if (!validateRequiredAmounts(form.values)) return;
     setIsPosting(true);
     try {
       const payload = buildReceiptPayload(form.values, { status: "POSTED" });
@@ -3285,6 +3337,12 @@ export default function ReceiptCreate({
                 decimalScale={currencyAmountDecimalScale}
                 max={AMOUNT_MAX}
                 hideControls
+                withAsterisk
+                error={
+                  form.errors.amount && !form.values.amount
+                    ? "Amount is required"
+                    : undefined
+                }
                 styles={headerFieldStyles}
                 disabled={useNonEditableStyleOnly ? false : headerOtherDisabled}
               />
@@ -3300,6 +3358,12 @@ export default function ReceiptCreate({
                 {...getAmountNumberInputFormatProps()}
                 max={AMOUNT_MAX}
                 hideControls
+                withAsterisk
+                error={
+                  form.errors.local_amount && !form.values.local_amount
+                    ? "Local Amount is required"
+                    : undefined
+                }
                 styles={adjustmentFieldStyles}
               />
             </Grid.Col>
@@ -3411,7 +3475,8 @@ export default function ReceiptCreate({
                     }}
                   >
                     <Grid.Col span={3} style={{ fontSize: "13px" }}>
-                      Account Name
+                      Account Name{" "}
+                      <span style={{ color: "var(--mantine-color-error)" }}>*</span>
                     </Grid.Col>
                     <Grid.Col span={2.5} style={{ fontSize: "13px" }}>
                       Narration
@@ -3423,10 +3488,12 @@ export default function ReceiptCreate({
                       ROE
                     </Grid.Col>
                     <Grid.Col span={1} style={{ fontSize: "13px" }}>
-                      Amount
+                      Amount{" "}
+                      <span style={{ color: "var(--mantine-color-error)" }}>*</span>
                     </Grid.Col>
                     <Grid.Col span={1} style={{ fontSize: "13px" }}>
-                      Local Amount
+                      Local Amount{" "}
+                      <span style={{ color: "var(--mantine-color-error)" }}>*</span>
                     </Grid.Col>
                     <Grid.Col span={1} style={{ fontSize: "13px" }}>
                       Dr/Cr
@@ -3537,7 +3604,11 @@ export default function ReceiptCreate({
                                 "id",
                               ]}
                               returnOriginalData
-                              styles={partyFieldStyles}
+                              styles={withRequiredBorder(
+                                partyFieldStyles,
+                                Boolean(form.errors[`details.${idx}.customer_code`]) &&
+                                  getMissingPartyFields(formRow).account,
+                              )}
                             />
 
                             {(() => {
@@ -3748,7 +3819,11 @@ export default function ReceiptCreate({
                             }}
                             decimalScale={currencyAmountDecimalScale}
                             max={AMOUNT_MAX}
-                            styles={partyFieldStyles}
+                            styles={withRequiredBorder(
+                              partyFieldStyles,
+                              Boolean(form.errors[`details.${idx}.amount`]) &&
+                                getMissingPartyFields(formRow).amount,
+                            )}
                             disabled={
                               useNonEditableStyleOnly
                                 ? false
@@ -3768,7 +3843,11 @@ export default function ReceiptCreate({
                             decimalScale={localAmountDecimalScale}
                             {...getAmountNumberInputFormatProps()}
                             max={AMOUNT_MAX}
-                            styles={adjustmentFieldStyles}
+                            styles={withRequiredBorder(
+                              adjustmentFieldStyles,
+                              Boolean(form.errors[`details.${idx}.local_amount`]) &&
+                                getMissingPartyFields(formRow).localAmount,
+                            )}
                           />
                         </Grid.Col>
                         <Grid.Col span={1}>
