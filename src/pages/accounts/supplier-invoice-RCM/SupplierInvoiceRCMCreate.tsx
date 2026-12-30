@@ -96,6 +96,7 @@ import {
 } from "../../../utils/supplierInvoiceChargeLocalRounding";
 import { getAmountNumberInputFormatProps } from "../../../utils/amountDisplayFormat";
 import { useAccountsDocumentCurrencyRoe } from "../../../hooks/useAccountsDocumentCurrencyRoe";
+import { hasUploadedSupportingDocument } from "../../../utils/customerVerificationFormData";
 import { navigateFinanceReturn } from "../invoices/financeDocumentNavigation";
 import {
   formatRoeForAccountsPayload,
@@ -574,6 +575,7 @@ export default function SupplierInvoiceCreate({
 
   useEffect(() => {
     setAuditPatch(null);
+    setActualInvAlreadySet(false);
   }, [location.key]);
 
   useEffect(() => {
@@ -686,6 +688,8 @@ export default function SupplierInvoiceCreate({
    * Ref so validate accepts a displayed vendor on reverse/edit hydrate.
    */
   const agentDisplayNameRef = useRef<string | null>(null);
+  /** Once Inv/Crn No + Date are saved on a posted invoice they cannot be changed again. */
+  const [actualInvAlreadySet, setActualInvAlreadySet] = useState(false);
   useEffect(() => {
     saveResponseRef.current = saveResponse;
   }, [saveResponse]);
@@ -1821,6 +1825,9 @@ export default function SupplierInvoiceCreate({
       "supporting_documents",
       mapApiDocumentsToSupportingDocuments(rawDocs),
     );
+    setActualInvAlreadySet(
+      Boolean(String(data.Inv_Crn_no ?? "").trim() && data.Inv_Crn_note),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     invoiceFromState?.id,
@@ -2237,6 +2244,19 @@ export default function SupplierInvoiceCreate({
         return null;
       }
 
+      // Mandatory on create/edit only; reverse remains optional.
+      if (
+        !isReversal &&
+        !hasUploadedSupportingDocument(values.supporting_documents)
+      ) {
+        ToastNotification({
+          type: "error",
+          message:
+            "Please attach at least one supporting document before saving.",
+        });
+        return null;
+      }
+
       const headerRoeToastError = validateRoeToast(
         headerCurrencyCode,
         values.roe,
@@ -2571,6 +2591,132 @@ export default function SupplierInvoiceCreate({
   const hasProformaSet =
     Boolean(String(form.values.proforma_no ?? "").trim()) &&
     form.values.proforma_date != null;
+  /** Posted invoice open for update — same page after Post, or edit route (not view/reversal). */
+  const canUpdatePostedInvoice =
+    statusUpper === "POSTED" &&
+    !isViewMode &&
+    !isReversal &&
+    saveResponse?.id != null;
+  // Posted with proforma: actual Inv/Crn No + Date can be filled in once
+  const canEditActualInvAfterPost =
+    canUpdatePostedInvoice && hasProformaSet && !actualInvAlreadySet;
+  const actualInvFieldDisabled = canEditActualInvAfterPost
+    ? false
+    : isReadOnly || reversalFormDisabled || !isVendorSelected;
+  const canManageSupportingDocuments = !isReadOnly || canUpdatePostedInvoice;
+  // Posted: existing docs are view-only; only new rows are editable
+  const canEditDocRow = (doc: SupportingDocument) =>
+    !isReadOnly || (canUpdatePostedInvoice && doc.document_id == null);
+
+  /**
+   * PATCH for posted invoices: one-time actual Inv/Crn (when proforma is set)
+   * + new supporting documents. New files only — document_ids are not sent.
+   */
+  const handlePostedInvoiceUpdate = async () => {
+    if (!saveResponse?.id) return;
+
+    const documents = form.values.supporting_documents;
+    if (!hasUploadedSupportingDocument(documents)) {
+      ToastNotification({
+        message: "Please attach at least one supporting document before updating.",
+        type: "error",
+      });
+      return;
+    }
+
+    const newDocs = documents.filter((d) => d.document_id == null);
+    const hasNewFiles = newDocs.some((d) => d.file != null);
+    const hasIncompleteNewDoc = newDocs.some(
+      (d) => Boolean(d.file) !== Boolean((d.name ?? "").trim()),
+    );
+    if (hasIncompleteNewDoc) {
+      ToastNotification({
+        message: "Each new document must have both a name and a file.",
+        type: "error",
+      });
+      return;
+    }
+    if (newDocs.some((d) => d.file != null && d.file.size > MAX_FILE_SIZE)) {
+      ToastNotification({
+        message: "One or more files exceed the 10MB limit.",
+        type: "error",
+      });
+      return;
+    }
+
+    const actualInvNo = String(form.values.Inv_Crn_no ?? "").trim();
+    const actualInvDate = form.values.Inv_Crn_note;
+    const isFillingActualInv =
+      canEditActualInvAfterPost &&
+      (Boolean(actualInvNo) || actualInvDate != null);
+    if (isFillingActualInv && (!actualInvNo || actualInvDate == null)) {
+      ToastNotification({
+        message:
+          "Both Inv/Crn No and Inv/Crn Date are required when inserting actual invoice details.",
+        type: "error",
+      });
+      return;
+    }
+
+    if (!isFillingActualInv && !hasNewFiles) {
+      ToastNotification({
+        message: canEditActualInvAfterPost
+          ? "Enter Inv/Crn No and Date, or attach at least one new document before updating."
+          : "Attach at least one new document before updating.",
+        type: "error",
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const patchBody: Record<string, unknown> = { id: saveResponse.id };
+      if (isFillingActualInv) {
+        patchBody.Inv_Crn_no = actualInvNo;
+        patchBody.Inv_Crn_note = formatDDMMYYYY(new Date(actualInvDate!));
+      }
+
+      const raw = (await apiCallProtected.patch(
+        `${URL.supplierInvoice}${saveResponse.id}/`,
+        buildSupplierInvoiceFormData(patchBody, "supplier_invoice"),
+        FORM_DATA_HEADERS,
+      )) as any;
+
+      const data = raw?.data?.data ?? raw?.data ?? raw;
+      if (data) {
+        setAuditPatch((prev) => appendEditPageAuditPatch(prev, data));
+        if (Array.isArray(data.documents)) {
+          form.setFieldValue(
+            "supporting_documents",
+            mapApiDocumentsToSupportingDocuments(data.documents),
+          );
+        }
+      }
+      if (isFillingActualInv) {
+        form.setFieldValue("Inv_Crn_no", actualInvNo);
+        setSaveResponse((prev) =>
+          prev ? { ...prev, Inv_Crn_no: actualInvNo } : prev,
+        );
+        setActualInvAlreadySet(true);
+      }
+
+      ToastNotification({
+        message: "Supplier invoice updated successfully",
+        type: "success",
+      });
+    } catch (error: unknown) {
+      console.error("Error updating posted supplier invoice RCM:", error);
+      ToastNotification({
+        message: getServerErrorMessage(
+          error,
+          "Failed to update supplier invoice",
+        ),
+        type: "error",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const showAuditInfo =
     isViewMode ||
@@ -3093,10 +3239,10 @@ export default function SupplierInvoiceCreate({
                   form.setFieldValue("Inv_Crn_no", e.target.value)
                 }
                 error={form.errors.Inv_Crn_no}
-                styles={effectiveInputStyles}
-                disabled={
-                  isReadOnly || reversalFormDisabled || !isVendorSelected
+                styles={
+                  canEditActualInvAfterPost ? inputStyles : effectiveInputStyles
                 }
+                disabled={actualInvFieldDisabled}
               />
             </Grid.Col>
             <Grid.Col span={agentColSpans.invCrnDate}>
@@ -3114,9 +3260,7 @@ export default function SupplierInvoiceCreate({
                     ? String(form.errors.Inv_Crn_note)
                     : undefined
                 }
-                disabled={
-                  isReadOnly || reversalFormDisabled || !isVendorSelected
-                }
+                disabled={actualInvFieldDisabled}
               />
             </Grid.Col>
             <Grid.Col span={agentColSpans.currency}>
@@ -4387,9 +4531,9 @@ export default function SupplierInvoiceCreate({
             opened={documentsModalOpened}
             onClose={closeDocumentsModal}
             title={
-              isReadOnly
-                ? "Supporting Documents"
-                : "Attach Supporting Documents"
+              canManageSupportingDocuments
+                ? "Attach Supporting Documents"
+                : "Supporting Documents"
             }
             size="xl"
             centered
@@ -4410,9 +4554,9 @@ export default function SupplierInvoiceCreate({
                       label="Document Name"
                       placeholder="Enter document name"
                       value={doc.name}
-                      disabled={isReadOnly}
+                      disabled={!canEditDocRow(doc)}
                       onChange={(e) => {
-                        if (isReadOnly) return;
+                        if (!canEditDocRow(doc)) return;
                         const updatedDocs = [
                           ...form.values.supporting_documents,
                         ];
@@ -4430,8 +4574,9 @@ export default function SupplierInvoiceCreate({
                         File
                       </Text>
                       <Dropzone
+                        disabled={!canEditDocRow(doc)}
                         onDrop={(files: File[]) => {
-                          if (isReadOnly) return;
+                          if (!canEditDocRow(doc)) return;
                           if (files.length === 0) return;
                           const file = files[0];
                           if (fileErrors[index]) {
@@ -4464,7 +4609,7 @@ export default function SupplierInvoiceCreate({
                           );
                         }}
                         onReject={(files: any[]) => {
-                          if (isReadOnly) return;
+                          if (!canEditDocRow(doc)) return;
                           const rejection = files[0];
                           if (
                             rejection?.errors?.some(
@@ -4577,7 +4722,7 @@ export default function SupplierInvoiceCreate({
                               </>
                             )}
                           </Group>
-                          {!isReadOnly && (doc.file || doc.document_url) && (
+                          {canEditDocRow(doc) && (doc.file || doc.document_url) && (
                             <Button
                               variant="subtle"
                               color="red"
@@ -4618,7 +4763,7 @@ export default function SupplierInvoiceCreate({
                       )}
                     </Box>
                   </Grid.Col>
-                  {!isReadOnly && (
+                  {canEditDocRow(doc) && (
                     <Grid.Col span={1}>
                       <Button
                         variant="light"
@@ -4660,7 +4805,7 @@ export default function SupplierInvoiceCreate({
                     </Grid.Col>
                   )}
                   <Grid.Col span={1} offset={11}>
-                    {!isReadOnly &&
+                    {canManageSupportingDocuments &&
                       index === form.values.supporting_documents.length - 1 && (
                         <Button
                           variant="light"
@@ -4679,7 +4824,7 @@ export default function SupplierInvoiceCreate({
                 </Grid>
               ))}
 
-              {!isReadOnly && form.values.supporting_documents.length === 0 && (
+              {canManageSupportingDocuments && form.values.supporting_documents.length === 0 && (
                 <Button
                   variant="light"
                   color="#105476"
@@ -4717,7 +4862,7 @@ export default function SupplierInvoiceCreate({
               }}
               onClick={() => {
                 if (
-                  !isReadOnly &&
+                  canManageSupportingDocuments &&
                   form.values.supporting_documents.length === 0
                 ) {
                   form.setFieldValue("supporting_documents", [
@@ -4736,9 +4881,9 @@ export default function SupplierInvoiceCreate({
               }}
               disabled={isSubmitting}
             >
-              {isReadOnly
-                ? "View supporting document(s)"
-                : "Attach supporting document"}
+              {canManageSupportingDocuments
+                ? "Attach supporting document"
+                : "View supporting document(s)"}
             </Button>
 
             {!isReadOnly && (
@@ -4770,6 +4915,17 @@ export default function SupplierInvoiceCreate({
                     </Button>
                   )}
               </>
+            )}
+            {canUpdatePostedInvoice && (
+              <Button
+                type="button"
+                color="#105476"
+                rightSection={<IconChevronRight size={16} />}
+                loading={isSubmitting}
+                onClick={handlePostedInvoiceUpdate}
+              >
+                Update Supplier Invoice
+              </Button>
             )}
           </Group>
         </Box>

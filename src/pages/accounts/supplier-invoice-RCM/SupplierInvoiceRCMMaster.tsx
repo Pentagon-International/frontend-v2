@@ -640,6 +640,8 @@ function SupplierInvoiceRCMMaster() {
           const status = String(row.original?.status ?? "").toUpperCase();
           const isPosted = status === "POSTED";
           const isUnposted = status === "UNPOSTED";
+          // Unposted: full edit. Posted: edit for Inv/Crn details and documents only
+          const canEdit = isUnposted || isPosted;
           return (
             <Menu
               withinPortal
@@ -677,7 +679,7 @@ function SupplierInvoiceRCMMaster() {
                     </Group>
                   </UnstyledButton>
                 </Box>
-                {isUnposted && (
+                {canEdit && (
                   <Box px={10} py={5}>
                     <UnstyledButton
                       onClick={() => {
