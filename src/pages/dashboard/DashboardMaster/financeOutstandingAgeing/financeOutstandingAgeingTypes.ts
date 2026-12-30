@@ -40,6 +40,7 @@ export type OutstandingTableRow = {
   customerName?: string;
   /** Branch label from API `location` (falls back in normalizer when absent). */
   branchName?: string;
+  branchCode?: string;
   branchVariant?: string;
   showBranchChip?: boolean;
   subtitle: string;
@@ -76,12 +77,6 @@ export type FinanceOutstandingAgeingData = {
   currency: string;
   customer: OutstandingPartySlice;
   agent: OutstandingPartySlice;
-  filterOptions?: {
-    customers?: { value: string; label: string }[];
-    locations?: { value: string; label: string }[];
-    branches?: { value: string; label: string }[];
-    risks?: { value: string; label: string }[];
-  };
   pagination?: {
     index: number;
     limit: number;

@@ -51,13 +51,22 @@ import {
   type BranchLike,
 } from "./outstandingListFilterOptions";
 import {
+  nextOutstandingSort,
+  outstandingSortMark,
+  type OutstandingSortState,
+} from "./outstandingListSort";
+import {
   formatUserDecimal,
   formatUserInteger,
   getDefaultBranchCountryCode,
   getDefaultBranchCurrencyCode,
-  getOutstandingAmountCurrencySymbol,
   resolveOutstandingDisplayCurrency,
 } from "../../../utils/userNumberFormat";
+import {
+  formatOutstandingDays,
+  getDashboardCurrencySymbol as getOutstandingAmountCurrencySymbol,
+  outstandingCountLabel,
+} from "./outstandingDashboardDisplay";
 import { enquiryConversionColors } from "./EnquiryConversion/enquiryConversionTokens";
 import {
   ERP_LIST_GEIST_ROOT_CLASS,
@@ -70,6 +79,11 @@ const ERP_FONT_SANS = "'Geist', sans-serif";
 const PAGE_SIZE = 30;
 const TABLE_SCROLL_MAX_HEIGHT = "min(68vh, 720px)";
 
+/** Backend filter key for customers without a salesperson. */
+const UNASSIGNED_SALESPERSON = "__UNASSIGNED__";
+const salespersonDrawerTitle = (name: string) =>
+  name === UNASSIGNED_SALESPERSON ? "Unassigned" : name;
+
 type DrawerDetailMode =
   | { type: "salesperson"; salespersonName: string }
   | {
@@ -77,6 +91,7 @@ type DrawerDetailMode =
       customerCode: string;
       customerName: string;
       bucket?:
+        | "unadjust"
         | "overdue"
         | "days_1_30"
         | "days_31_60"
@@ -99,7 +114,7 @@ type BucketFilterKey =
 type DocsDrawerRestoreState = {
   customerCode: string;
   customerName: string;
-  bucket?: BucketFilterKey | null;
+  bucket?: BucketFilterKey | "unadjust" | null;
   returnTo?: { type: "salesperson"; salespersonName: string };
   drawerIndex?: number;
   drawerTitle?: string;
@@ -117,6 +132,8 @@ type RouteState = {
   listIndex?: number;
   aggregateBySalespersonList?: boolean;
   activeBucketFilter?: BucketFilterKey | null;
+  sortBy?: string | null;
+  sortDir?: "asc" | "desc" | null;
   /** Re-open customer documents drawer after returning from a document view. */
   restoreDocsDrawer?: DocsDrawerRestoreState | null;
 };
@@ -139,6 +156,7 @@ const toPercentNumber = (value: string | number | undefined | null): number => {
 
 /** Top accent per aging bucket — matches ERP reference (green → amber → orange → deep orange → red). */
 const BUCKET_TOP_COLORS = [
+  "#153F72",
   "#22C55E",
   "#64748B",
   "#F59E0B",
@@ -229,16 +247,16 @@ const hdr = {
 
 /** Fixed layout: send icon; customer; numeric columns (widths sum to 100%). */
 const col = {
-  send: { width: "4%", minWidth: 44, maxWidth: 52 } as const,
-  customer: { width: "16%", minWidth: 88, maxWidth: 180 } as const,
-  outstanding: { width: "9%", minWidth: 150 } as const,
-  netOutstanding: { width: "9%", minWidth: 150 } as const,
-  overdue: { width: "9%", minWidth: 150 } as const,
-  aging: { width: "9%", minWidth: 150 } as const,
-  unadjust: { width: "8%", minWidth: 150 } as const,
-  creditDays: { width: "4%", minWidth: 64 } as const,
-  creditLimit: { width: "8%", minWidth: 150 } as const,
-  risk: { width: "7%", minWidth: 56 } as const,
+  send: { width: "4%", minWidth: 44 } as const,
+  customer: { width: "11%", minWidth: 120 } as const,
+  outstanding: { width: "auto", minWidth: 88 } as const,
+  netOutstanding: { width: "auto", minWidth: 96 } as const,
+  overdue: { width: "auto", minWidth: 80 } as const,
+  aging: { width: "auto", minWidth: 72 } as const,
+  unadjust: { width: "auto", minWidth: 96 } as const,
+  creditDays: { width: "auto", minWidth: 72 } as const,
+  creditLimit: { width: "auto", minWidth: 88 } as const,
+  risk: { width: "auto", minWidth: 56 } as const,
 };
 
 /** Pixel width used as `left` offset so Customer/Salesperson sticks beside Send on horizontal scroll. */
@@ -249,6 +267,7 @@ const stickySendCol = (bg: string, zIndex: number) => ({
   left: 0,
   zIndex,
   background: bg,
+  minWidth: STICKY_SEND_COL_WIDTH,
 });
 
 const stickyCustomerCol = (bg: string, zIndex: number) => ({
@@ -486,6 +505,11 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     const n = Number(routeState.listIndex);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   });
+  const [sort, setSort] = useState<OutstandingSortState>(() =>
+    routeState.sortBy
+      ? { key: String(routeState.sortBy), dir: routeState.sortDir === "asc" ? "asc" : "desc" }
+      : null,
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [response, setResponse] = useState<CustomerOutstandingVsOverdueResponse | null>(null);
@@ -509,7 +533,6 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   const formatAmount = useCallback(
     (value: string | number | undefined | null) => {
       const formatted = formatUserInteger(value, amountCountryCode);
-      if (toNumber(value) === 0) return formatted;
       return `${amountSymbol}${formatted}`;
     },
     [amountCountryCode, amountSymbol],
@@ -519,6 +542,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     () => routeState.activeBucketFilter ?? null
   );
   const [emailRow, setEmailRow] = useState<CustomerOutstandingVsOverdueItem | null>(null);
+  const [emailIsSalesperson, setEmailIsSalesperson] = useState(false);
 
   const [drawerOpened, setDrawerOpened] = useState(false);
   const [drawerDetailMode, setDrawerDetailMode] = useState<DrawerDetailMode | null>(null);
@@ -594,6 +618,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         ...(filters.risk && { risk: filters.risk }),
         ...(committedSearch?.trim() && { search: committedSearch.trim() }),
         ...(activeBucketFilter && { [activeBucketFilter]: true }),
+        ...(sort?.key && { sort_by: sort.key, sort_dir: sort.dir }),
       });
       if (seq !== requestSeq.current) return;
       const nextBranches = availableBranchesFromResponse(data);
@@ -621,6 +646,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     committedSearch,
     activeBucketFilter,
     displayCurrencyMode,
+    sort,
   ]);
 
   const closeDrawer = useCallback(() => {
@@ -634,9 +660,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   }, []);
 
   const openDrawerForSalesperson = useCallback((row: CustomerOutstandingVsOverdueItem) => {
-    const sp = (row.salesperson || "").trim();
-    if (!sp) return;
-    setDrawerTitle(sp);
+    const sp = (row.salesperson || "").trim() || UNASSIGNED_SALESPERSON;
+    setDrawerTitle(salespersonDrawerTitle(sp));
     setDrawerError(null);
     setDrawerResponse(null);
     setDrawerDocsResponse(null);
@@ -649,6 +674,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     (
       row: CustomerOutstandingVsOverdueItem,
       bucket?:
+        | "unadjust"
         | "overdue"
         | "days_1_30"
         | "days_31_60"
@@ -662,7 +688,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
       if (!code) return;
       const name = (row.customer_name || code).trim();
       const bucketLabel =
-        bucket === "overdue"
+        bucket === "unadjust"
+          ? "Unadjusted Credit"
+          : bucket === "overdue"
           ? "Overdue"
           : bucket === "days_1_30"
             ? "1-30 days"
@@ -695,7 +723,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
   const handleDrawerBack = useCallback(() => {
     if (drawerDetailMode?.type === "customer" && drawerDetailMode.returnTo) {
       const sp = drawerDetailMode.returnTo.salespersonName;
-      setDrawerTitle(sp);
+      setDrawerTitle(salespersonDrawerTitle(sp));
       setDrawerError(null);
       setDrawerDocsResponse(null);
       setDrawerResponse(null);
@@ -711,6 +739,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
       if (drawerDetailMode?.type !== "customer") return;
       const bucket = (nextBucket || "").trim() || null;
       const allowed = new Set([
+        "unadjust",
         "days_1_30",
         "days_31_60",
         "days_61_90",
@@ -720,6 +749,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
       const normalized =
         bucket && allowed.has(bucket)
           ? (bucket as
+              | "unadjust"
               | "days_1_30"
               | "days_31_60"
               | "days_61_90"
@@ -728,7 +758,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
           : null;
       const name = drawerDetailMode.customerName;
       const bucketLabel =
-        normalized === "days_1_30"
+        normalized === "unadjust"
+          ? "Unadjusted Credit"
+          : normalized === "days_1_30"
           ? "1-30 days"
           : normalized === "days_31_60"
             ? "31-60 days"
@@ -866,7 +898,15 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     const days61_90 = toNumber(summary.days_61_90);
     const days_90_180 = toNumber(summary.days_90_180);
     const days_180_plus = toNumber(summary.days_180_plus);
+    const netOutstanding = toNumber(
+      summary.total_net_outstanding ?? summary.net_outstanding ?? summary.total_outstanding,
+    );
     const cards = [
+      {
+        label: "NET OUTSTANDING",
+        amount: netOutstanding,
+        pct: (netOutstanding / totalOutstanding) * 100,
+      },
       {
         label: "OVERDUE",
         amount: toNumber(summary.total_overdue),
@@ -898,6 +938,11 @@ export default function CustomerOutstandingVsOverdueDashboard() {
     setActiveBucketFilter((prev) => (prev === bucketKey ? null : bucketKey));
   };
 
+  const handleHeaderSort = (key: string) => {
+    setSort((prev) => nextOutstandingSort(prev, key));
+    setIndex(0);
+  };
+
   const selectInputStyles = {
     input: {
       height: 30,
@@ -922,7 +967,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         mih={520}
         style={{
           ...erpListGeistRootTypography,
-          paddingBottom: 70,
+          paddingBottom: 30,
         }}
       >
       <Stack gap={10}>
@@ -941,9 +986,6 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                 <IconChevronLeft size={18} stroke={2} />
               </ActionIcon>
               <Box style={{ minWidth: 0 }}>
-              {/* <Text fz={11} fw={600} c="#7B8DA5" mb={5} style={{ lineHeight: 1.35 }}>
-                Pentagon Freight › Sales › Outstanding / Overdue
-              </Text> */}
               <Text
                 c="#111827"
                 mb={4}
@@ -982,9 +1024,22 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                 </Box>
               ) : null}
               <Text fz={11} fw={600} c="#8AA0B9" style={{ lineHeight: 1.4 }}>
-                Total AR {formatAmount(summary?.total_outstanding)} ·{" "}
-                {formatCount(summary?.open_invoices)} open invoices ·{" "}
-                {formatCount(summary?.customer_count)} customers
+                Net Outstanding{" "}
+                {formatAmount(
+                  summary?.total_net_outstanding ??
+                    summary?.net_outstanding ??
+                    summary?.total_outstanding,
+                )}{" "}
+                · {formatCount(summary?.open_invoices)} open invoices ·{" "}
+                {outstandingCountLabel(
+                  response?.total ?? summary?.customer_count ?? 0,
+                  (response
+                    ? response.salesperson === true
+                    : aggregateBySalespersonList && showAggregateViewToggle)
+                    ? "salesperson"
+                    : "customer",
+                  formatCount(response?.total ?? summary?.customer_count ?? 0),
+                )}
               </Text>
               </Box>
             </Group>
@@ -1100,53 +1155,21 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     placeholder="Search customer / salesperson"
                   />
                 </Box>
-                {/* <Button
-                  size="xs"
-                  radius={6}
-                  variant="default"
-                  onClick={handleApplyFilters}
-                  style={{
-                    height: 30,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    flex: isMobile ? "1 1 100%" : "1 1 90px",
-                    minWidth: isMobile ? 0 : undefined,
-                    borderColor: "#E2E8F0",
-                  }}
-                >
-                  Apply
-                </Button> */}
               </Group>
             </Box>
           }
         />
 
-        {/* <TextInput
-          leftSection={<IconSearch size={14} color="#94A3B8" />}
-          placeholder="Search enquiries, customers, invoices..."
-          value={filters.customer_name}
-          onChange={(event) =>
-            setFilters((prev) => ({ ...prev, customer_name: event.currentTarget.value }))
-          }
-          radius={8}
-          styles={{
-            input: {
-              height: 36,
-              borderColor: "#E2E8F0",
-              fontSize: 12,
-              background: "#FFFFFF",
-              color: "#334155",
-            },
-          }}
-        /> */}
-
-        <Group gap={8} wrap="wrap" style={{ paddingBottom: 2, paddingLeft: 10, paddingRight: 10 }}>
+        <Box className="outstanding-kpi-container">
+        <Box className="outstanding-kpi-list">
           {bucketCards.map((card, idx) => {
             const bucketKey = summaryLabelToBucketFilterKey(card.label);
             const isActive = bucketKey !== null && activeBucketFilter === bucketKey;
+            const featured = card.label === "NET OUTSTANDING" || card.label === "180+ DAYS";
             return (
               <Box
                 key={card.label}
+                className={`outstanding-kpi-card${featured ? " outstanding-kpi-featured" : ""}`}
                 role="button"
                 tabIndex={0}
                 onClick={() => handleBucketCardClick(card.label)}
@@ -1157,14 +1180,12 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                   }
                 }}
                 style={{
-                  minWidth: isMobile ? 132 : 148,
-                  flex: "1 1 148px",
                   borderRadius: 8,
-                  border: isActive ? "2px solid #153F72" : "1px solid #E9ECEF",
+                  border: isActive ? "1px solid #153F72" : "1px solid #E9ECEF",
                   background: "#FFFFFF",
                   padding: "7px 9px",
                   boxShadow: isActive
-                    ? "0 2px 8px rgba(21, 63, 114, 0.12)"
+                    ? "inset 0 0 0 1px #153F72, 0 2px 8px rgba(21, 63, 114, 0.12)"
                     : "0 1px 2px rgba(16, 24, 40, 0.04)",
                   borderTop: `2px solid ${BUCKET_TOP_COLORS[idx] ?? "#94A3B8"}`,
                   cursor: "pointer",
@@ -1189,10 +1210,12 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                   lh={1.1}
                   style={{ fontVariantNumeric: "tabular-nums" }}
                 >
-                  {formatAmount(card.amount)}
+                  {card.label === "DSO DAYS"
+                    ? formatOutstandingDays(summary?.dso_days ?? card.amount)
+                    : formatAmount(card.amount)}
                 </Text>
                 <Text fz={11} fw={500} c={enquiryConversionColors.subHeading} mt={2} lh={1.3}>
-                  {formatPct(card.pct)}%
+                  {card.label === "DSO DAYS" ? "\u00a0" : `${formatPct(card.pct)}%`}
                 </Text>
                 {card.label === "180+ DAYS" && card.pct > 0 ? (
                   <Text size="10px" fw={600} c="#EF4444" mt={2}>
@@ -1202,7 +1225,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
               </Box>
             );
           })}
-        </Group>
+        </Box>
+        </Box>
 
         {error ? (
           <Alert color="red" title="Error">
@@ -1224,7 +1248,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         >
           <Box
             className="co-ec-table"
-            style={{ overflow: "auto", maxHeight: TABLE_SCROLL_MAX_HEIGHT }}
+            style={{ overflow: "auto", maxHeight: TABLE_SCROLL_MAX_HEIGHT, scrollBehavior: "smooth" }}
           >
             <Table
               striped={false}
@@ -1233,9 +1257,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
               highlightOnHover
               highlightOnHoverColor={OSTD_LIST_HEAD_BG}
               verticalSpacing={11}
-              horizontalSpacing={12}
-              miw={isMobile ? 1200 : 1480}
-              style={{ tableLayout: "fixed", width: "100%", borderTop: `1px solid ${OSTD_LIST_LINE}` }}
+              horizontalSpacing={8}
+              miw={isMobile ? 960 : 1100}
+              style={{ tableLayout: "auto", width: "100%" }}
             >
               <Table.Thead style={{ position: "sticky", top: 0, zIndex: 2 }}>
                 <Table.Tr>
@@ -1266,11 +1290,19 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.customer,
                       ...stickyCustomerCol(OSTD_LIST_HEAD_BG, 4),
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() =>
+                      handleHeaderSort(aggregateBySalespersonList ? "salesperson" : "customer_name")
+                    }
                   >
                     {aggregateBySalespersonList ? "Salesperson" : "Customer"}
+                    {outstandingSortMark(
+                      sort,
+                      aggregateBySalespersonList ? "salesperson" : "customer_name",
+                    )}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1282,11 +1314,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.creditDays,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("credit_days")}
                   >
-                    Credit Days
+                    Credit Days{outstandingSortMark(sort, "credit_days")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1298,11 +1332,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.creditLimit,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("credit_amount")}
                   >
-                    Credit Limit
+                    Credit Limit{outstandingSortMark(sort, "credit_amount")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1314,11 +1350,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.outstanding,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("outstanding")}
                   >
-                    Outstanding
+                    Outstanding{outstandingSortMark(sort, "outstanding")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1330,11 +1368,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.unadjust,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("unadjust")}
                   >
-                    Unadjusted Credit
+                    Unadjusted Credit{outstandingSortMark(sort, "unadjust")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1346,11 +1386,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.netOutstanding,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("net_outstanding")}
                   >
-                    Net Outstanding
+                    Net Outstanding{outstandingSortMark(sort, "net_outstanding")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1362,11 +1404,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.overdue,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("overdue")}
                   >
-                    Overdue
+                    Overdue{outstandingSortMark(sort, "overdue")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1378,11 +1422,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.aging,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("days_1_30")}
                   >
-                    1-30
+                    1-30{outstandingSortMark(sort, "days_1_30")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1394,11 +1440,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.aging,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("days_31_60")}
                   >
-                    31-60
+                    31-60{outstandingSortMark(sort, "days_31_60")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1410,11 +1458,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.aging,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("days_61_90")}
                   >
-                    61-90
+                    61-90{outstandingSortMark(sort, "days_61_90")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1426,11 +1476,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.aging,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("days_90_180")}
                   >
-                    90-180
+                    90-180{outstandingSortMark(sort, "days_90_180")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1442,11 +1494,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.aging,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("days_180_plus")}
                   >
-                    180+
+                    180+{outstandingSortMark(sort, "days_180_plus")}
                   </Table.Th>
                   <Table.Th
                     ta="center"
@@ -1458,11 +1512,13 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                     style={{
                       ...col.risk,
                       background: OSTD_LIST_HEAD_BG,
-                      padding: "10px 12px",
+                      padding: "10px 8px",
                       borderBottom: `1px solid ${OSTD_LIST_LINE}`,
+                      cursor: "pointer",
                     }}
+                    onClick={() => handleHeaderSort("risk")}
                   >
-                    Risk
+                    Risk{outstandingSortMark(sort, "risk")}
                   </Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -1521,7 +1577,10 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                               color="#105476"
                               size="sm"
                               aria-label={`Send outstanding email for ${row.customer_name}`}
-                              onClick={() => setEmailRow(row)}
+                              onClick={() => {
+                                setEmailIsSalesperson(aggregateBySalespersonList);
+                                setEmailRow(row);
+                              }}
                             >
                               <IconSend size={16} />
                             </ActionIcon>
@@ -1549,10 +1608,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                 >
                                   <Text
                                     {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
-                                    lineClamp={2}
-                                    style={{ wordBreak: "break-word", minWidth: 0 }}
-                                  >
-                                    {row.salesperson || "—"}
+                                  style={{ wordBreak: "break-word", minWidth: 0 }}
+                                >
+                                  {row.salesperson || "—"}
                                   </Text>
                                 </UnstyledButton>
                                 <UnstyledButton
@@ -1568,7 +1626,6 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                   <Text
                                     {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
                                     c="#105476"
-                                    lineClamp={1}
                                     style={{ wordBreak: "break-word" }}
                                   >
                                     {salespersonCustomerLabel}
@@ -1616,7 +1673,6 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                 <Text
                                   {...OSTD_ENQUIRY_COL_PRIMARY_TEXT}
                                   c="#105476"
-                                  lineClamp={2}
                                   style={{ wordBreak: "break-word", minWidth: 0 }}
                                 >
                                   {row.customer_name}
@@ -1676,9 +1732,21 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                           )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.unadjust, whiteSpace: "nowrap" }}>
-                          <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                            {formatAmountCell(row.unadjust, amountCountryCode, displayCurrencyCode, branchCountryCode)}
-                          </Text>
+                          {aggregateBySalespersonList ? (
+                            <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
+                              {formatAmountCell(row.unadjust, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                            </Text>
+                          ) : (
+                            <UnstyledButton
+                              type="button"
+                              onClick={() => openDrawerForCustomerDocs(row, "unadjust")}
+                              style={OSTD_AMOUNT_BUTTON_STYLE}
+                            >
+                              <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                {formatAmountCell(row.unadjust, amountCountryCode, displayCurrencyCode, branchCountryCode)}
+                              </Text>
+                            </UnstyledButton>
+                          )}
                         </Table.Td>
                         <Table.Td ta="center" style={{ ...ostdListTd(), ...col.netOutstanding, whiteSpace: "nowrap" }}>
                           <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
@@ -1826,7 +1894,11 @@ export default function CustomerOutstandingVsOverdueDashboard() {
           </Box>
         </Box>
 
-        <Group justify="space-between" style={{ paddingLeft: 10, paddingRight: 10 }}>
+        <Group
+          justify="space-between"
+          gap={8}
+          style={{ padding: "10px 70px 0 16px" }}
+        >
           <Text fz={11} fw={600} c={enquiryConversionColors.subHeading}>
             Showing {formatCount(Math.min(total, index + 1))}-
             {formatCount(Math.min(total, index + PAGE_SIZE))} of{" "}
@@ -1863,7 +1935,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         opened={drawerOpened}
         onClose={closeDrawer}
         position="right"
-        size="min(1200px, 96vw)"
+        size="75%"
         padding={0}
         offset={8}
         radius="md"
@@ -1877,6 +1949,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
             borderLeft: "1px solid #E2E8F0",
             boxShadow: "-8px 0 24px rgba(15, 23, 42, 0.08)",
             background: "#F9FAFB",
+            minWidth: "75%",
+            width: "75%",
           },
         }}
       >
@@ -1915,8 +1989,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
             </ActionIcon>
           </Box>
 
-          <ScrollArea type="scroll" scrollbarSize={8} style={{ flex: 1, minHeight: 0 }}>
-            <Stack gap="md" p={20} pb={32}>
+          <ScrollArea className="outstanding-drawer-scroll" type="scroll" scrollbarSize={8} style={{ flex: 1, minHeight: 0 }}>
+            <Stack gap="md" p={20} pb={12}>
               {drawerLoading && !drawerHasContent ? (
                 <Group justify="center" py="xl">
                   <Loader color="#101C2E" />
@@ -2109,7 +2183,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                       "Type",
                                       "Branch",
                                       "Original Doc Amount",
-                                      "Outstanding",
+                                      docBucketFilterValue === "unadjust" ? "Unadjusted Credit" : "Outstanding",
                                       "Overdue",
                                     ].map((h) => (
                                       <Table.Th
@@ -2129,6 +2203,7 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                           minWidth:
                                             h === "Original Doc Amount" ||
                                             h === "Outstanding" ||
+                                            h === "Unadjusted Credit" ||
                                             h === "Overdue"
                                               ? 150
                                               : undefined,
@@ -2156,6 +2231,9 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                           { value: "days_61_90", label: "61-90 days" },
                                           { value: "days_90_180", label: "90-180 days" },
                                           { value: "days_180_plus", label: "180+ days" },
+                                          ...(docBucketFilterValue === "unadjust"
+                                            ? [{ value: "unadjust", label: "Unadjusted Credit" }]
+                                            : []),
                                         ]}
                                         value={docBucketFilterValue}
                                         onChange={(value) =>
@@ -2211,6 +2289,8 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                                   listIndex: index,
                                                   aggregateBySalespersonList,
                                                   activeBucketFilter,
+                                                  sortBy: sort?.key ?? null,
+                                                  sortDir: sort?.dir ?? null,
                                                   restoreDocsDrawer: {
                                                     customerCode: drawerDetailMode.customerCode,
                                                     customerName: drawerDetailMode.customerName,
@@ -2526,7 +2606,10 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                         color="#105476"
                                         size="sm"
                                         aria-label={`Send outstanding email for ${drow.customer_name}`}
-                                        onClick={() => setEmailRow(drow)}
+                                        onClick={() => {
+                                          setEmailIsSalesperson(false);
+                                          setEmailRow(drow);
+                                        }}
                                       >
                                         <IconSend size={16} />
                                       </ActionIcon>
@@ -2597,9 +2680,26 @@ export default function CustomerOutstandingVsOverdueDashboard() {
                                     </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.unadjust, whiteSpace: "nowrap" }}>
-                                    <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
-                                      {formatAmountCell(drow.unadjust, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
-                                    </Text>
+                                    <UnstyledButton
+                                      type="button"
+                                      onClick={() =>
+                                        openDrawerForCustomerDocs(
+                                          drow,
+                                          "unadjust",
+                                          drawerDetailMode?.type === "salesperson"
+                                            ? {
+                                                type: "salesperson",
+                                                salespersonName: drawerDetailMode.salespersonName,
+                                              }
+                                            : undefined
+                                        )
+                                      }
+                                      style={OSTD_AMOUNT_BUTTON_STYLE}
+                                    >
+                                      <Text {...OSTD_TABLE_VALUE_TEXT} c="#105476" style={ostdTableValueNumericStyle}>
+                                        {formatAmountCell(drow.unadjust, amountCountryCode, resolveBranchCurrency(drawerResponse?.summary?.currency), branchCountryCode)}
+                                      </Text>
+                                    </UnstyledButton>
                                   </Table.Td>
                                   <Table.Td ta="center" style={{ ...col.netOutstanding, whiteSpace: "nowrap" }}>
                                     <Text {...OSTD_TABLE_VALUE_TEXT} style={ostdTableValueNumericStyle}>
@@ -2816,6 +2916,14 @@ export default function CustomerOutstandingVsOverdueDashboard() {
         row={emailRow}
         companyName={company}
         asOf={response?.as_of}
+        isSalesperson={emailIsSalesperson}
+        currency={displayCurrencyCode}
+        filters={{
+          location: filters.location,
+          branch_code: filters.branch_code,
+          trade: filters.trade,
+          service: filters.service,
+        }}
       />
       </Box>
     </MantineProvider>

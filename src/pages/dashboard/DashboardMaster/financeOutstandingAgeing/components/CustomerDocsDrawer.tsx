@@ -31,8 +31,11 @@ import { usePipelineReportCurrencyStore } from "../../../../../store/pipelineRep
 import {
   formatUserInteger,
   getDefaultBranchCountryCode,
-  getOutstandingAmountCurrencySymbol,
+  getDefaultBranchCurrencyCode,
+  resolveOutstandingDisplayCurrency,
+  type BranchCurrencyContext,
 } from "../../../../../utils/userNumberFormat";
+import { getDashboardCurrencySymbol as getOutstandingAmountCurrencySymbol } from "../../outstandingDashboardDisplay";
 import { enquiryConversionColors } from "../../EnquiryConversion/enquiryConversionTokens";
 
 const PAGE_SIZE = 30;
@@ -41,6 +44,7 @@ const RETURN_TO = "/finance-dashboard/outstanding-ageing";
 const LINK_BLUE = "#105476";
 
 type DocBucket =
+  | "unadjust"
   | "days_1_30"
   | "days_31_60"
   | "days_61_90"
@@ -53,6 +57,11 @@ export type CustomerDocsDrawerTarget = {
   bucket?: DocBucket | null;
   /** Restore docs list page when returning from a document view. */
   drawerIndex?: number;
+  returnToBranch?: {
+    branchCode: string;
+    branchName: string;
+    index?: number;
+  };
 };
 
 /** Location state payload so Back from a document reopens this drawer. */
@@ -62,6 +71,7 @@ export type FinanceDocsDrawerRestoreState = {
   bucket?: DocBucket | null;
   drawerIndex?: number;
   drawerTitle?: string;
+  returnToBranch?: CustomerDocsDrawerTarget["returnToBranch"];
 };
 
 export type FinanceDashboardReturnState = {
@@ -74,6 +84,8 @@ export type FinanceDashboardReturnState = {
   risk?: string | null;
   listIndex?: number;
   viewMode?: "branch" | "party";
+  sortBy?: string | null;
+  sortDir?: "asc" | "desc" | null;
 };
 
 type CustomerDocsDrawerProps = {
@@ -86,6 +98,7 @@ type CustomerDocsDrawerProps = {
   service?: string;
   returnFilters?: Omit<FinanceDashboardReturnState, "restoreDocsDrawer">;
   onClose: () => void;
+  onBack?: () => void;
   onBucketChange: (bucket: DocBucket | null) => void;
 };
 
@@ -265,6 +278,7 @@ export function CustomerDocsDrawer({
   service,
   returnFilters,
   onClose,
+  onBack,
   onBucketChange,
 }: CustomerDocsDrawerProps) {
   const navigate = useNavigate();
@@ -331,7 +345,16 @@ export function CustomerDocsDrawer({
     displayCurrencyMode,
   ]);
 
-  const currency = response?.summary?.currency || "";
+  const currency =
+    displayCurrencyMode === "USD"
+      ? "USD"
+      : resolveOutstandingDisplayCurrency(
+          response?.summary?.currency,
+          getDefaultBranchCurrencyCode(
+            user?.branches as unknown as BranchCurrencyContext[] | undefined,
+          ),
+          branchCountryCode,
+        );
   const total = response?.total ?? 0;
   const currentPage = Math.floor(index / PAGE_SIZE) + 1;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -341,7 +364,9 @@ export function CustomerDocsDrawer({
   const title = useMemo(() => {
     if (!target) return "Documents";
     const label =
-      target.bucket === "days_1_30"
+      target.bucket === "unadjust"
+        ? "Unadjusted Credit"
+        : target.bucket === "days_1_30"
         ? "1-30 days"
         : target.bucket === "days_31_60"
           ? "31-60 days"
@@ -358,6 +383,7 @@ export function CustomerDocsDrawer({
   const handleBucketChange = useCallback(
     (value: string | null) => {
       const allowed = new Set([
+        "unadjust",
         "days_1_30",
         "days_31_60",
         "days_61_90",
@@ -375,7 +401,7 @@ export function CustomerDocsDrawer({
       opened={opened}
       onClose={onClose}
       position="right"
-      size="min(1200px, 96vw)"
+      size="75%"
       padding={0}
       offset={8}
       radius="md"
@@ -389,10 +415,13 @@ export function CustomerDocsDrawer({
           borderLeft: "1px solid #E2E8F0",
           boxShadow: "-8px 0 24px rgba(15, 23, 42, 0.08)",
           background: "#F9FAFB",
+          minWidth: "75%",
+          width: "75%",
         },
       }}
     >
       <Box
+        className="co-ostd-jakarta-values"
         style={{
           display: "flex",
           flexDirection: "column",
@@ -419,7 +448,7 @@ export function CustomerDocsDrawer({
               color="gray"
               size="sm"
               aria-label="Back"
-              onClick={onClose}
+              onClick={onBack ?? onClose}
             >
               <IconChevronLeft size={18} stroke={2} />
             </ActionIcon>
@@ -438,8 +467,8 @@ export function CustomerDocsDrawer({
           </ActionIcon>
         </Box>
 
-        <ScrollArea type="scroll" scrollbarSize={8} style={{ flex: 1, minHeight: 0 }}>
-          <Stack gap="md" p={20} pb={32}>
+        <ScrollArea className="outstanding-drawer-scroll" type="scroll" scrollbarSize={8} style={{ flex: 1, minHeight: 0 }}>
+          <Stack gap="md" p={20} pb={12}>
             {loading && !hasContent ? (
               <Group justify="center" py="xl">
                 <Loader color="#101C2E" />
@@ -583,9 +612,10 @@ export function CustomerDocsDrawer({
                           overflow: "hidden",
                         }}
                       >
-                        <Box
-                          style={{ overflow: "auto", maxHeight: TABLE_SCROLL_MAX_HEIGHT }}
-                        >
+                      <Box
+                        className="co-ec-drawer-table"
+                        style={{ overflow: "auto", maxHeight: TABLE_SCROLL_MAX_HEIGHT }}
+                      >
                           <Table
                             striped={false}
                             highlightOnHover
@@ -615,7 +645,7 @@ export function CustomerDocsDrawer({
                                   "Type",
                                   "Branch",
                                   "Original Doc Amount",
-                                  "Outstanding",
+                                  bucketValue === "unadjust" ? "Unadjusted Credit" : "Outstanding",
                                   "Overdue",
                                 ].map((h) => (
                                   <Table.Th
@@ -635,6 +665,7 @@ export function CustomerDocsDrawer({
                                       minWidth:
                                         h === "Original Doc Amount" ||
                                         h === "Outstanding" ||
+                                        h === "Unadjusted Credit" ||
                                         h === "Overdue"
                                           ? 150
                                           : undefined,
@@ -666,6 +697,9 @@ export function CustomerDocsDrawer({
                                       { value: "days_61_90", label: "61-90 days" },
                                       { value: "days_90_180", label: "90-180 days" },
                                       { value: "days_180_plus", label: "180+ days" },
+                                      ...(bucketValue === "unadjust"
+                                        ? [{ value: "unadjust", label: "Unadjusted Credit" }]
+                                        : []),
                                     ]}
                                     value={bucketValue}
                                     onChange={handleBucketChange}
@@ -713,6 +747,9 @@ export function CustomerDocsDrawer({
                                                   bucket: target.bucket ?? null,
                                                   drawerIndex: index,
                                                   drawerTitle: title,
+                                                  ...(target.returnToBranch
+                                                    ? { returnToBranch: target.returnToBranch }
+                                                    : {}),
                                                 },
                                               };
                                               void openOutstandingDocument(

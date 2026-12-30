@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Box, Flex, Skeleton } from "@mantine/core";
+import { ActionIcon, Alert, Box, Group, MantineProvider, Stack, Text } from "@mantine/core";
+import { IconChevronLeft } from "@tabler/icons-react";
+import { useMediaQuery } from "@mantine/hooks";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ERP_LIST_FONT_SANS, ERP_LIST_GEIST_ROOT_CLASS } from "../../../components/ERPListPage/erpListGeistShell";
+import { ERPListToolbar } from "../../../components";
+import {
+  ERP_LIST_GEIST_ROOT_CLASS,
+  erpListGeistMantineTheme,
+  erpListGeistRootTypography,
+} from "../../../components/ERPListPage/erpListGeistShell";
 import useAuthStore from "../../../store/authStore";
 import { usePipelineReportCurrencyStore } from "../../../store/pipelineReportCurrencyStore";
 import { useDashboardChartSearch } from "../../../hooks/useDashboardChartSearch";
-import type { PeriodGranularity } from "./collectionTargetVsPerformance/components/PeriodPillGroup";
 import type { OutstandingListFilters } from "./financeOutstandingAgeing/components/OutstandingPageHeader";
 import { AgeingSummaryBar } from "./financeOutstandingAgeing/components/AgeingSummaryBar";
 import {
@@ -14,9 +20,14 @@ import {
   type FinanceDashboardReturnState,
   type FinanceDocsDrawerRestoreState,
 } from "./financeOutstandingAgeing/components/CustomerDocsDrawer";
+import {
+  BranchCustomersDrawer,
+  type BranchCustomersTarget,
+} from "./financeOutstandingAgeing/components/BranchCustomersDrawer";
 import { OutstandingPageHeader } from "./financeOutstandingAgeing/components/OutstandingPageHeader";
 import {
   OutstandingTable,
+  OutstandingTablePaginationBar,
   type OutstandingDocsBucket,
 } from "./financeOutstandingAgeing/components/OutstandingTable";
 import { ViewToggle } from "./financeOutstandingAgeing/components/PartyTabs";
@@ -32,13 +43,23 @@ import type {
   OutstandingTableRow,
   OutstandingViewMode,
 } from "./financeOutstandingAgeing/financeOutstandingAgeingTypes";
-import { OST_PAGE_BG } from "./financeOutstandingAgeing/theme";
 import {
   activeBranchCodeOf,
   availableBranchesFromResponse,
   outstandingBranchFilterOptions,
   type BranchLike,
 } from "./outstandingListFilterOptions";
+import {
+  nextOutstandingSort,
+  type OutstandingSortState,
+} from "./outstandingListSort";
+import { getDashboardCurrencySymbol } from "./outstandingDashboardDisplay";
+import {
+  getDefaultBranchCountryCode,
+  getDefaultBranchCurrencyCode,
+  resolveOutstandingDisplayCurrency,
+  type BranchCurrencyContext,
+} from "../../../utils/userNumberFormat";
 
 const PAGE_LIMIT = 30;
 
@@ -49,6 +70,7 @@ type FinanceRouteState = FinanceDashboardReturnState & {
 const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const isMobile = useMediaQuery("(max-width: 48em)");
   const routeState = (location.state || {}) as FinanceRouteState;
   const user = useAuthStore((state) => state.user);
   const company = user?.company?.company_name || "PENTAGON INDIA";
@@ -72,7 +94,6 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   );
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [periodGranularity, setPeriodGranularity] = useState<PeriodGranularity>("month");
   const [filters, setFilters] = useState<OutstandingListFilters>({
     location: routeState.location?.trim() || "",
     branch_code:
@@ -84,15 +105,24 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
     customer_name: routeState.customer_name?.trim() || "",
     risk: routeState.risk?.trim() || "",
   });
+  const [sort, setSort] = useState<OutstandingSortState>(() =>
+    routeState.sortBy
+      ? { key: String(routeState.sortBy), dir: routeState.sortDir === "asc" ? "asc" : "desc" }
+      : null,
+  );
   const [partyType] = useState<OutstandingPartyType>("customer");
   const [viewMode, setViewMode] = useState<OutstandingViewMode>(
-    routeState.viewMode === "party" || routeState.restoreDocsDrawer ? "party" : "branch",
+    routeState.viewMode === "party" ||
+    (routeState.restoreDocsDrawer && !routeState.restoreDocsDrawer.returnToBranch)
+      ? "party"
+      : "branch",
   );
   const [pageIndex, setPageIndex] = useState(() => {
     const n = Number(routeState.listIndex);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   });
   const [docsTarget, setDocsTarget] = useState<CustomerDocsDrawerTarget | null>(null);
+  const [branchTarget, setBranchTarget] = useState<BranchCustomersTarget | null>(null);
   const requestSeq = useRef(0);
   const restoredDocsDrawerKeyRef = useRef<string | null>(null);
   const {
@@ -102,7 +132,7 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
     commit: commitSearch,
   } = useDashboardChartSearch();
 
-  const listQueryKey = `${viewMode}|${filters.location}|${filters.branch_code}|${filters.trade}|${filters.service}|${filters.customer_name}|${filters.risk}|${committedSearch}|${defaultBranchCode}`;
+  const listQueryKey = `${viewMode}|${filters.location}|${filters.branch_code}|${filters.trade}|${filters.service}|${filters.customer_name}|${filters.risk}|${committedSearch}|${defaultBranchCode}|${sort?.key ?? ""}|${sort?.dir ?? ""}`;
   const [appliedListQueryKey, setAppliedListQueryKey] = useState(listQueryKey);
   if (listQueryKey !== appliedListQueryKey) {
     setAppliedListQueryKey(listQueryKey);
@@ -110,6 +140,26 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   }
 
   const displayCurrencyMode = usePipelineReportCurrencyStore((state) => state.mode);
+  const currencyBranches = user?.branches as unknown as BranchCurrencyContext[] | undefined;
+  const branchCountryCode =
+    getDefaultBranchCountryCode(currencyBranches) || user?.country?.country_code || "";
+  const branchCurrencyCode = getDefaultBranchCurrencyCode(currencyBranches);
+  const currencySymbol = useCallback(
+    (summaryCurrency?: string | null) => {
+      const code =
+        displayCurrencyMode === "USD"
+          ? "USD"
+          : resolveOutstandingDisplayCurrency(
+              summaryCurrency,
+              branchCurrencyCode,
+              branchCountryCode,
+            );
+      return getDashboardCurrencySymbol(code, branchCountryCode);
+    },
+    [displayCurrencyMode, branchCurrencyCode, branchCountryCode],
+  );
+  const currencySymbolRef = useRef(currencySymbol);
+  currencySymbolRef.current = currencySymbol;
 
   useEffect(() => {
     if (isAdmin || !defaultBranchCode) return;
@@ -129,12 +179,14 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
 
     const name = (restore?.customerName || code).trim();
     const drawerIdx = Number(restore?.drawerIndex);
-    setViewMode("party");
+    setViewMode(restore?.returnToBranch ? "branch" : "party");
+    if (restore?.returnToBranch) setBranchTarget(restore.returnToBranch);
     setDocsTarget({
       customerCode: code,
       customerName: name,
       bucket: restore?.bucket ?? null,
       drawerIndex: Number.isFinite(drawerIdx) && drawerIdx >= 0 ? drawerIdx : 0,
+      ...(restore?.returnToBranch ? { returnToBranch: restore.returnToBranch } : {}),
     });
 
     const { restoreDocsDrawer: _omit, ...restState } = st;
@@ -162,19 +214,20 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
         ...(filters.customer_name && { customer_name: filters.customer_name }),
         ...(filters.risk && { risk: filters.risk }),
         ...(searchTerm && { search: searchTerm }),
+        ...(sort?.key && { sort_by: sort.key, sort_dir: sort.dir }),
       });
       if (seq !== requestSeq.current) return;
       const nextBranches = availableBranchesFromResponse(body);
       if (nextBranches.length) setApiBranches(nextBranches);
-      setData((prev) => {
-        const next = normalizeFinanceOutstandingAgeing(body, viewMode);
-        const hasListOptions =
-          (next.filterOptions?.customers?.length ?? 0) > 1 ||
-          (next.filterOptions?.locations?.length ?? 0) > 1;
-        return {
-          ...next,
-          filterOptions: hasListOptions ? next.filterOptions : prev.filterOptions,
-        };
+      setData(() => {
+        const summaryCurrency = (body as { summary?: { currency?: string } } | null)?.summary
+          ?.currency;
+        const next = normalizeFinanceOutstandingAgeing(
+          body,
+          viewMode,
+          currencySymbolRef.current(summaryCurrency),
+        );
+        return next;
       });
     } catch {
       if (seq !== requestSeq.current) return;
@@ -200,6 +253,7 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
     filters.trade,
     isAdmin,
     pageIndex,
+    sort,
     viewMode,
   ]);
 
@@ -210,11 +264,6 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   const partySlice = useMemo(() => getPartySlice(data, partyType), [data, partyType]);
   const tableSection = viewMode === "branch" ? partySlice.byBranch : partySlice.byParty;
   const partyColumnLabel = partyType === "agent" ? "Agent" : "Customer";
-
-  const customerOptions = data.filterOptions?.customers ?? [
-    { value: "", label: "All customers" },
-  ];
-  const locationOptions = branchOptions;
 
   const tablePagination = data.pagination
     ? {
@@ -241,107 +290,150 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
   );
 
   return (
-    <Box
-      className={ERP_LIST_GEIST_ROOT_CLASS}
-      style={{
-        background: OST_PAGE_BG,
-        fontFamily: ERP_LIST_FONT_SANS,
-        borderRadius: 12,
-        minHeight: 400,
-        width: "100%",
-        maxWidth: "100%",
-        boxSizing: "border-box",
-        overflow: "hidden",
-      }}
-    >
-      <Box px={{ base: 12, sm: 16 }} py="md" style={{ minWidth: 0 }}>
+    <MantineProvider theme={erpListGeistMantineTheme}>
+      <Box
+        className={ERP_LIST_GEIST_ROOT_CLASS}
+        bg="#F9FAFB"
+        mx={{ base: -12, sm: -16, lg: -24 }}
+        mih={520}
+        style={{
+          ...erpListGeistRootTypography,
+          paddingBottom: 30,
+        }}
+      >
+      <Stack gap={10}>
         {loadError ? (
-          <Alert color="red" variant="light" mb="md" radius="md" title="Could not load data">
+          <Alert color="red" variant="light" radius="md" title="Could not load data" mx={10}>
             {loadError}
           </Alert>
         ) : null}
 
-        <OutstandingPageHeader
-          meta={data.meta}
-          periodGranularity={periodGranularity}
-          onPeriodGranularityChange={setPeriodGranularity}
-          customerOptions={customerOptions}
-          locationOptions={locationOptions}
-          filters={filters}
-          onFiltersChange={setFilters}
-          searchInput={searchInput}
-          onSearchInputChange={setSearchInput}
-          onSearchCommit={(v) => {
-            commitSearch(v);
-          }}
-          onSearchClear={() => {
-            commitSearch("");
-          }}
-          filterOptions={data.filterOptions}
-          onRefresh={() => void loadDashboard()}
+        <ERPListToolbar
+          bleed={false}
+          wrap={isMobile}
+          leading={
+            <Group gap={10} wrap="nowrap" style={{ minWidth: 0, paddingLeft: 10 }}>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size="sm"
+                aria-label="Back"
+                onClick={() => navigate(-1)}
+              >
+                <IconChevronLeft size={18} stroke={2} />
+              </ActionIcon>
+              <Box style={{ minWidth: 0 }}>
+              <Text
+                c="#111827"
+                mb={4}
+                style={{
+                  fontSize: "clamp(14px, 5vw, 20px)",
+                  lineHeight: 1.08,
+                  fontFamily: "'Geist', sans-serif",
+                  fontWeight: 550,
+                }}
+              >
+                {data.meta.title}
+              </Text>
+              <Box mt={8} mb={4}>
+                <ViewToggle
+                  value={viewMode}
+                  onChange={setViewMode}
+                  partyLabel={partyColumnLabel}
+                />
+              </Box>
+              <Text fz={11} fw={600} c="#8AA0B9" style={{ lineHeight: 1.4 }}>
+                {data.meta.subtitle ||
+                  `Net Outstanding — · 0 open invoices · 0 ${viewMode === "branch" ? "branches" : "customers"}`}
+              </Text>
+              </Box>
+            </Group>
+          }
+          actions={
+            <OutstandingPageHeader
+              meta={data.meta}
+              locationOptions={branchOptions}
+              filters={filters}
+              onFiltersChange={setFilters}
+              searchInput={searchInput}
+              onSearchInputChange={setSearchInput}
+              onSearchCommit={(v) => {
+                commitSearch(v);
+              }}
+              onSearchClear={() => {
+                commitSearch("");
+              }}
+            />
+          }
         />
 
-        <Flex
-          align={{ base: "stretch", sm: "center" }}
-          direction={{ base: "column", sm: "row" }}
-          gap={12}
-          wrap="wrap"
-          mb={14}
-          style={{ minWidth: 0 }}
-        >
-          {/* <PartyTabs data={data} value={partyType} onChange={setPartyType} /> */}
-          <Box visibleFrom="sm" style={{ flex: 1, minWidth: 8 }} />
-          <Box
-            w="100%"
-            style={{
-              minWidth: 0,
-              display: "flex",
-            }}
-          >
-            <ViewToggle
-              value={viewMode}
-              onChange={setViewMode}
-              partyLabel={partyColumnLabel}
-            />
-          </Box>
-        </Flex>
+        <AgeingSummaryBar buckets={partySlice.ageingBuckets} />
 
         <Box
           style={{
-            background: "#ffffff",
-            border: "1px solid #e2e8f0",
+            background: "#FFFFFF",
+            border: "1px solid #E9ECEF",
             borderRadius: 10,
-            minWidth: 0,
-            maxWidth: "100%",
             overflow: "hidden",
+            boxShadow: "0 1px 2px rgba(16, 24, 40, 0.04)",
+           marginLeft: 10,
+           marginRight: 10,
           }}
-          pt={{ base: 12, sm: 16 }}
-          px={{ base: 10, sm: 18 }}
-          pb={8}
         >
-          {loading ? (
-            <Skeleton height={100} mb={16} radius="md" />
-          ) : (
-            <AgeingSummaryBar buckets={partySlice.ageingBuckets} currency={data.currency} />
-          )}
           <OutstandingTable
             section={tableSection}
             viewMode={viewMode}
             partyLabel={partyColumnLabel}
-            currency={data.currency}
+            currency={currencySymbol(data.currency)}
             loading={loading}
-            pagination={tablePagination}
             embedded
             onCustomerClick={openCustomerDocs}
+            onBranchClick={(row) => {
+              if (!row.branchCode) return;
+              setBranchTarget({ branchCode: row.branchCode, branchName: row.primaryLabel, index: 0 });
+            }}
+            sort={sort}
+            onSort={(key) => setSort((prev) => nextOutstandingSort(prev, key))}
           />
         </Box>
-      </Box>
+        {tablePagination && tablePagination.total > 0 ? (
+          <Box style={{ minWidth: 0, padding: "10px 70px 0 16px" }}>
+            <OutstandingTablePaginationBar pagination={tablePagination} compact={Boolean(isMobile)} />
+          </Box>
+        ) : null}
+      </Stack>
+
+      <BranchCustomersDrawer
+        key={branchTarget?.branchCode || "none"}
+        opened={!!branchTarget && !docsTarget}
+        target={branchTarget}
+        company={company}
+        trade={filters.trade}
+        service={filters.service}
+        search={committedSearch.trim()}
+        customerName={filters.customer_name}
+        currencySymbol={currencySymbol}
+        onIndexChange={(index) =>
+          setBranchTarget((prev) => (prev ? { ...prev, index } : prev))
+        }
+        onClose={() => setBranchTarget(null)}
+        onCustomerClick={(row, bucket) => {
+          const code = (row.id || "").trim();
+          if (!code || !branchTarget) return;
+          setDocsTarget({
+            customerCode: code,
+            customerName: (row.customerName || row.primaryLabel || code).trim(),
+            bucket: bucket ?? null,
+            returnToBranch: branchTarget,
+          });
+        }}
+      />
 
       <CustomerDocsDrawer
         opened={!!docsTarget}
         target={docsTarget}
         company={company}
-        branchCode={filters.branch_code}
+        branchCode={docsTarget?.returnToBranch?.branchCode || filters.branch_code}
         trade={filters.trade}
         service={filters.service}
         returnFilters={{
@@ -353,13 +445,27 @@ const FinanceOutstandingAndAgeingDashboard: React.FC = () => {
           risk: filters.risk || null,
           listIndex: pageIndex,
           viewMode,
+          sortBy: sort?.key ?? null,
+          sortDir: sort?.dir ?? null,
         }}
-        onClose={() => setDocsTarget(null)}
+        onClose={() => {
+          setDocsTarget(null);
+          if (docsTarget?.returnToBranch) setBranchTarget(null);
+        }}
+        onBack={
+          docsTarget?.returnToBranch
+            ? () => {
+                setBranchTarget(docsTarget.returnToBranch ?? null);
+                setDocsTarget(null);
+              }
+            : undefined
+        }
         onBucketChange={(bucket) =>
           setDocsTarget((prev) => (prev ? { ...prev, bucket } : prev))
         }
       />
-    </Box>
+      </Box>
+    </MantineProvider>
   );
 };
 

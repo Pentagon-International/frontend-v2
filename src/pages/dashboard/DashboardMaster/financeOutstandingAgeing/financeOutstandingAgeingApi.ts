@@ -16,6 +16,8 @@ export type OutstandingAgeingRequest = {
   location?: string | null;
   customer_name?: string | null;
   search?: string | null;
+  sort_by?: string | null;
+  sort_dir?: "asc" | "desc" | null;
 };
 
 export async function fetchOutstandingAgeing(
@@ -32,6 +34,7 @@ export async function fetchOutstandingAgeing(
     company: params.company,
     branch: params.branch,
     finance_scope: true,
+    company_wide: true,
     ...getDashboardDisplayCurrencyFields(),
   };
 
@@ -44,6 +47,10 @@ export async function fetchOutstandingAgeing(
   if (params.location?.trim()) payload.location = params.location.trim();
   if (params.customer_name?.trim()) payload.customer_name = params.customer_name.trim();
   if (params.search?.trim()) payload.search = params.search.trim();
+  if (params.sort_by?.trim()) {
+    payload.sort_by = params.sort_by.trim();
+    payload.sort_dir = params.sort_dir === "asc" ? "asc" : "desc";
+  }
 
   const url = `${URL.dashboard.customerOutstandingVsOverdue}?${query.toString()}`;
   const response = await apiCallProtected.post(url, payload);

@@ -218,6 +218,7 @@ export interface CustomerOutstandingVsOverdueSummary {
   total_outstanding: string;
   total_net_outstanding?: string | number;
   net_outstanding?: string | number;
+  total_unadjust?: string | number;
   total_overdue: string;
   total_outstanding_percentage: string;
   total_overdue_percentage: string;
@@ -236,7 +237,6 @@ export interface CustomerOutstandingVsOverdueSummary {
   dso_days?: string | number;
   dso_days_percentage?: string;
   unadjust?: string | number;
-  total_unadjust?: string | number;
   credit_days?: string | number;
   credit_day?: string | number;
   credit_amount?: string | number;
@@ -285,6 +285,8 @@ export interface CustomerOutstandingVsOverdueFilters {
   days_61_90?: boolean;
   days_90_180?: boolean;
   days_180_plus?: boolean;
+  sort_by?: string;
+  sort_dir?: "asc" | "desc";
 }
 
 export interface CallEntryItem {
@@ -1091,6 +1093,7 @@ export const getCustomerOutstandingVsOverdueData = async (
       ...getDashboardDisplayCurrencyFields(),
     };
     if (!summaryCard) {
+      payload.company_wide = true;
       if (typeof filters.salesperson === "boolean") {
         payload.salesperson = filters.salesperson;
       } else if (typeof filters.salesperson === "string" && filters.salesperson.trim()) {
@@ -1126,6 +1129,10 @@ export const getCustomerOutstandingVsOverdueData = async (
       if (filters.days_61_90 === true) payload.days_61_90 = true;
       if (filters.days_90_180 === true) payload.days_90_180 = true;
       if (filters.days_180_plus === true) payload.days_180_plus = true;
+      if (filters.sort_by && filters.sort_by.trim()) {
+        payload.sort_by = filters.sort_by.trim();
+        payload.sort_dir = filters.sort_dir === "asc" ? "asc" : "desc";
+      }
     }
 
     const response = await postAPICall(url, payload);

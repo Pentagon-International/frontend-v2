@@ -1,4 +1,9 @@
 import dayjs from "dayjs";
+import {
+  formatOutstandingDays,
+  getDashboardCurrencySymbol,
+  outstandingCountLabel,
+} from "../outstandingDashboardDisplay";
 import type {
   AgeingBucket,
   FinanceOutstandingAgeingData,
@@ -37,7 +42,7 @@ function rawAmount(value: unknown): string {
 function formatWithCurrency(value: unknown, currency: string): string {
   const raw = rawAmount(value);
   if (raw === "—") return "—";
-  return currency ? `${currency} ${raw}` : raw;
+  return currency ? `${currency}${raw}` : raw;
 }
 
 function amountsFromApi(
@@ -75,7 +80,7 @@ function amountsFromApi(
     outstanding: rawAmount(keys.outstanding),
     net_outstanding: rawAmount(keys.net_outstanding),
     overdue: rawAmount(keys.overdue),
-    dso_days: rawAmount(keys.dso_days),
+    dso_days: formatOutstandingDays(keys.dso_days),
     days1_30: rawAmount(keys.days1_30),
     days31_60: rawAmount(keys.days31_60),
     days61_90,
@@ -153,23 +158,17 @@ function totalRowFromSummary(summary: Record<string, unknown>): OutstandingTable
 function buildAgeingBuckets(summary: Record<string, unknown>, currency: string): AgeingBucket[] {
   const total = safeNumber(summary.total_outstanding);
   const openInvoices = safeNumber(summary.open_invoices);
-  const currentRaw =
-    summary.current ??
-    (summary.total_outstanding !== undefined && summary.total_overdue !== undefined
-      ? String(Math.max(0, safeNumber(summary.total_outstanding) - safeNumber(summary.total_overdue)))
-      : undefined);
 
   const buckets: { id: string; label: string; raw: unknown }[] = [
-    { id: "current", label: "Current", raw: currentRaw },
+    { id: "net_outstanding", label: "Net Outstanding", raw: netOutstandingFromSummary(summary) },
     { id: "overdue", label: "Overdue", raw: summary.total_overdue },
     { id: "dso_days", label: "DSO Days", raw: summary.dso_days ,},
     { id: "days_1_30", label: "1–30 Days", raw: summary.days_1_30 },
     { id: "days_31_60", label: "31–60 Days", raw: summary.days_31_60 },
     { id: "days_61_90", label: "61–90 Days", raw: summary.days_61_90 },
-    { id: "days_61_90", label: "90–180 Days", raw: summary.days_90_180 },
-    { id: "days_61_90", label: "180+ Days", raw: summary.days_180_plus },
+    { id: "days_90_180", label: "90–180 Days", raw: summary.days_90_180 },
+    { id: "days_180_plus", label: "180+ Days", raw: summary.days_180_plus },
 
-    // { id: "days_90_plus", label: "90+ Days", raw: summary.days_90_plus ?? summary.days_90 },
   ];
 
   return buckets.map((bucket) => {
@@ -178,7 +177,10 @@ function buildAgeingBuckets(summary: Record<string, unknown>, currency: string):
       id: bucket.id,
       label: bucket.label,
       raw: bucket.raw,
-      amountDisplay: formatWithCurrency(bucket.raw, currency),
+      amountDisplay:
+        bucket.id === "dso_days"
+          ? formatOutstandingDays(bucket.raw)
+          : formatWithCurrency(bucket.raw, currency),
       amountCr: rupeesToCr(amount),
       pct: total > 0 ? (amount / total) * 100 : 0,
       invoiceCount:
@@ -248,7 +250,7 @@ function mapCustomerRow(raw: unknown): OutstandingTableRow {
   };
 }
 
-function mapBranchRow(raw: unknown): OutstandingTableRow {
+function mapBranchRow(raw: unknown, currency = ""): OutstandingTableRow {
   const row = (raw ?? {}) as Record<string, unknown>;
   const book = safeNumber(row.book ?? row.outstanding);
   const overdue = safeNumber(row.overdue);
@@ -276,18 +278,29 @@ function mapBranchRow(raw: unknown): OutstandingTableRow {
   });
 
   const subtitleParts: string[] = [];
+  const legacyCustomerCount = firstString(row.customer_name).match(/^(\d+)\s+customers?$/i);
+  const customerCount =
+    row.customer_count != null && row.customer_count !== ""
+      ? safeNumber(row.customer_count)
+      : legacyCustomerCount
+        ? Number(legacyCustomerCount[1])
+        : undefined;
+  if (customerCount !== undefined) {
+    subtitleParts.push(outstandingCountLabel(customerCount, "customer"));
+  }
   if (receiptCount > 0) subtitleParts.push(`${receiptCount} receipts`);
   if (invoiceCount > 0) subtitleParts.push(`${invoiceCount} invoices`);
   const collectedRaw = rawAmount(row.collected);
-  if (collectedRaw !== "—") subtitleParts.push(`${collectedRaw} collected`);
+  if (collectedRaw !== "—") subtitleParts.push(`${formatWithCurrency(collectedRaw, currency)} collected`);
 
   return {
     id: code || undefined,
     primaryLabel: branchName || "—",
     branchName: branchName || undefined,
+    branchCode: (code || firstString(row.customer_code)).toUpperCase() || undefined,
     branchVariant: code || undefined,
     showBranchChip: true,
-    subtitle: subtitleParts.join(" · ") || amounts.outstanding,
+    subtitle: subtitleParts.join(" · ") || formatWithCurrency(amounts.outstanding, currency),
     amounts,
     risk: overdue > book * 0.4 && book > 0 ? "high" : overdue > 0 ? "medium" : "low",
     watchLabel: overdue > book * 0.4 ? "High" : overdue > 0 ? "Watch" : undefined,
@@ -328,64 +341,30 @@ function buildTableSection(
   };
 }
 
-function buildMetaSubtitle(summary: Record<string, unknown>, currency: string): string {
-  const openInvoices = safeNumber(summary.open_invoices);
-  const customerCount = safeNumber(summary.customer_count);
-  const parts = [
-    `${formatWithCurrency(summary.total_outstanding, currency)} outstanding`,
-    `${formatWithCurrency(summary.total_overdue, currency)} overdue`,
-    openInvoices > 0 ? `${openInvoices} open invoices` : null,
-    customerCount > 0 ? `${customerCount} customers` : null,
-  ].filter(Boolean);
-  return parts.join(" · ");
+function netOutstandingFromSummary(summary: Record<string, unknown>): unknown {
+  if (summary.total_net_outstanding != null && summary.total_net_outstanding !== "") {
+    return summary.total_net_outstanding;
+  }
+  if (summary.net_outstanding != null && summary.net_outstanding !== "") {
+    return summary.net_outstanding;
+  }
+  const outstanding = safeNumber(summary.total_outstanding ?? summary.book);
+  const unadjust = safeNumber(summary.total_unadjust ?? summary.unadjust);
+  return outstanding - unadjust;
 }
 
-function buildListFilterOptions(dataRaw: unknown[]) {
-  const customerNames = Array.from(
-    new Set(
-      dataRaw
-        .map((raw) => {
-          const row = (raw ?? {}) as Record<string, unknown>;
-          return firstString(row.customer_name, row.customerName, row.name);
-        })
-        .filter(Boolean),
-    ),
-  );
-  const locations = Array.from(
-    new Set(
-      dataRaw
-        .map((raw) => {
-          const row = (raw ?? {}) as Record<string, unknown>;
-          return firstString(row.location);
-        })
-        .filter(Boolean),
-    ),
-  );
-  return {
-    customers: [
-      { value: "", label: "All customers" },
-      ...customerNames.map((v) => ({ value: v, label: v })),
-    ],
-    locations: [
-      { value: "", label: "All locations" },
-      ...locations.map((v) => ({ value: v, label: v })),
-    ],
-  };
-}
-
-function buildBranchMetaSubtitle(
+function buildMetaSubtitle(
   summary: Record<string, unknown>,
-  branchCount: number,
   currency: string,
+  count: number,
+  entity: "customer" | "branch",
 ): string {
+  const openInvoices = safeNumber(summary.open_invoices);
   const parts = [
-    `${formatWithCurrency(summary.book ?? summary.total_outstanding, currency)} book`,
-    `${formatWithCurrency(summary.overdue ?? summary.total_overdue, currency)} overdue`,
-    branchCount > 0 ? `${branchCount} branches` : null,
-    safeNumber(summary.receipt_count) > 0
-      ? `${safeNumber(summary.receipt_count)} receipts`
-      : null,
-  ].filter(Boolean);
+    `Net Outstanding ${formatWithCurrency(netOutstandingFromSummary(summary), currency)}`,
+    `${openInvoices} open invoices`,
+    outstandingCountLabel(count, entity),
+  ];
   return parts.join(" · ");
 }
 
@@ -417,6 +396,7 @@ export function emptyFinanceOutstandingAgeing(): FinanceOutstandingAgeingData {
 export function normalizeFinanceOutstandingAgeing(
   raw: unknown,
   viewMode: OutstandingViewMode,
+  displaySymbol?: string,
 ): FinanceOutstandingAgeingData {
   const root = (raw ?? {}) as Record<string, unknown>;
 
@@ -429,6 +409,7 @@ export function normalizeFinanceOutstandingAgeing(
 
   const summary = (root.summary ?? {}) as Record<string, unknown>;
   const currency = firstString(summary.currency);
+  const symbol = displaySymbol ?? getDashboardCurrencySymbol(currency);
   const asOf = firstString(root.as_of, root.asOf);
   const asOfLabel = asOf
     ? `As of ${dayjs(asOf).isValid() ? dayjs(asOf).format("D MMM YYYY") : asOf}`
@@ -444,7 +425,7 @@ export function normalizeFinanceOutstandingAgeing(
 
   if (isBranchView) {
     const branchRows = branchesRaw.length ? branchesRaw : dataRaw;
-    byBranch = buildTableSection(branchRows, mapBranchRow, "Total", summary);
+    byBranch = buildTableSection(branchRows, (row) => mapBranchRow(row, symbol), "Total", summary);
     byParty = { rows: [], total: emptyTotalRow("Total") };
   } else {
     byParty = buildTableSection(dataRaw, mapCustomerRow, "Total", summary);
@@ -456,7 +437,7 @@ export function normalizeFinanceOutstandingAgeing(
   );
   const ageingBuckets =
     Object.keys(summary).length > 0
-      ? buildAgeingBuckets(summary, currency)
+      ? buildAgeingBuckets(summary, symbol)
       : buildAgeingBuckets(
           {
             ...summary,
@@ -464,7 +445,7 @@ export function normalizeFinanceOutstandingAgeing(
             total_overdue: summary.overdue ?? summary.total_overdue,
             open_invoices: summary.invoice_count ?? summary.open_invoices,
           },
-          currency,
+          symbol,
         );
 
   const customerSlice: OutstandingPartySlice = {
@@ -479,14 +460,23 @@ export function normalizeFinanceOutstandingAgeing(
     meta: {
       title: "Outstanding & Ageing",
       subtitle: isBranchView
-        ? buildBranchMetaSubtitle(summary, branchesRaw.length || byBranch.rows.length, currency)
-        : buildMetaSubtitle(summary, currency),
+        ? buildMetaSubtitle(
+            summary,
+            symbol,
+            safeNumber(summary.branch_count ?? root.total, byBranch.rows.length),
+            "branch",
+          )
+        : buildMetaSubtitle(
+            summary,
+            symbol,
+            safeNumber(root.total ?? summary.customer_count),
+            "customer",
+          ),
       asOfLabel,
     },
     currency,
     customer: customerSlice,
     agent: { ...emptyPartySlice(currency), tabLabel: "Agent Outstanding" },
-    filterOptions: buildListFilterOptions(dataRaw),
     pagination: { index, limit, total, hasNext },
   };
 }
