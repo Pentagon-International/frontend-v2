@@ -753,15 +753,6 @@ function computeSyncedDetailRow(
   };
 }
 
-function computeDetailsSyncedFromAllocations(
-  details: DetailRow[],
-  adjustments: AdjustmentRow[],
-): DetailRow[] {
-  return details.map((row, index) =>
-    computeSyncedDetailRow(row, adjustments, details, index),
-  );
-}
-
 function sumDetailLocalAmounts(details: DetailRow[]): number {
   const sum = (details ?? []).reduce(
     (total, d) =>
@@ -963,7 +954,7 @@ export default function ReceiptCreate({
   const form = useForm<ReceiptFormValues>({
     initialValues: {
       daybook_id: "",
-      type: "CASH",
+      type: "NEFT",
       date: new Date(),
       currency: localCurrency,
       roe: 1,
@@ -1215,7 +1206,7 @@ export default function ReceiptCreate({
         : receiptFromState.day_book_id != null
           ? String(receiptFromState.day_book_id)
           : "",
-      type: (receiptFromState.type ?? "CASH").toString().trim(),
+      type: (receiptFromState.type ?? "NEFT").toString().trim(),
       date: dateVal ?? new Date(),
       currency: (receiptFromState.currency_code ?? localCurrency)
         .toString()
@@ -1436,6 +1427,8 @@ export default function ReceiptCreate({
 
   /** Skip one amount→local recalculation after allocation sync (adj local is the source). */
   const skipPartyLocalFromAmountRef = useRef(false);
+  /** Party rows whose Amount was edited after allocation; local = amount × ROE until allocations resync. */
+  const userEditedPartyAmountIdxRef = useRef<Set<number>>(new Set());
 
   const getMatchingAllocations = (
     row: DetailRow,
@@ -1449,6 +1442,7 @@ export default function ReceiptCreate({
   ) => {
     if (allocationRows.length === 0) return;
     const synced = computeSyncedDetailRow(row, allocationRows);
+    userEditedPartyAmountIdxRef.current.delete(idx);
     skipPartyLocalFromAmountRef.current = true;
     if (form.values.details[idx].local_amount !== synced.local_amount) {
       form.setFieldValue(`details.${idx}.local_amount`, synced.local_amount);
@@ -1490,8 +1484,9 @@ export default function ReceiptCreate({
     });
   };
 
-  // When Amount or ROE change: Local Amount = Amount * ROE, unless this party has allocations
-  // (then keep local from adj local and derive Amount = local / ROE).
+  // When Amount or ROE change: Local Amount = Amount * ROE.
+  // Allocation sync still fills party local from adj local and derives Amount = local / ROE
+  // until the user edits that party's Amount; then Local Amount = Amount × ROE.
   const detailsSnapshotForLocal = form.values.details
     .map(
       (r) =>
@@ -1501,7 +1496,10 @@ export default function ReceiptCreate({
   useEffect(() => {
     if (skipPartyLocalFromAmountRef.current) {
       skipPartyLocalFromAmountRef.current = false;
-      return;
+      // User Amount edits still need party local = amount × ROE on this pass.
+      if (userEditedPartyAmountIdxRef.current.size === 0) {
+        return;
+      }
     }
     const isPostedReceipt =
       !_isReversal &&
@@ -1538,6 +1536,14 @@ export default function ReceiptCreate({
         ? getMatchingAllocations(row, form.values.adjustments ?? [])
         : [];
       if (matchingAllocations.length > 0) {
+        // User changed party Amount: keep that Amount and recalc Local Amount.
+        if (userEditedPartyAmountIdxRef.current.has(idx)) {
+          const local = partyLineLocalFromAmount(row.amount, row.roe);
+          if (form.values.details[idx].local_amount !== local) {
+            form.setFieldValue(`details.${idx}.local_amount`, local);
+          }
+          return;
+        }
         const local = row.local_amount;
         const derivedAmount =
           local != null && Number.isFinite(local)
@@ -1605,6 +1611,7 @@ export default function ReceiptCreate({
         return;
       }
       if (before.length > 0) {
+        userEditedPartyAmountIdxRef.current.delete(detailIdx);
         skipPartyLocalFromAmountRef.current = true;
         if (form.values.details[detailIdx].amount !== 0) {
           form.setFieldValue(`details.${detailIdx}.amount`, 0);
@@ -1919,7 +1926,7 @@ export default function ReceiptCreate({
       ...(isEdit ? { id: saveResponse!.id } : {}),
       date: formatDateDDMMYYYY(values.date),
       day_book_id: dayBookId,
-      type: (values.type ?? "CASH").toString().toUpperCase(),
+      type: (values.type ?? "NEFT").toString().toUpperCase(),
       currency_id: currencyId,
       roe: parseRoeForPayload(values.roe) ?? 0,
       amount: values.amount ?? 0,
@@ -2002,7 +2009,7 @@ export default function ReceiptCreate({
       receipt_no: receiptNo,
       status,
       day_book_id: dayBookId,
-      type: (values.type ?? "CASH").toString().toUpperCase(),
+      type: (values.type ?? "NEFT").toString().toUpperCase(),
       currency_id: currencyId,
       roe: parseRoeForPayload(values.roe) ?? 0,
       amount: values.amount ?? 0,
@@ -2294,28 +2301,21 @@ export default function ReceiptCreate({
     const adjustments = normalizeAdjustmentAmounts(values.adjustments ?? [], {
       preserveLocalAmount: _isReversal || loadedFromListState,
     });
-    // Reversal keeps the reversed receipt values; backend handles Dr/Cr.
-    const syncedDetails = _isReversal
-      ? (values.details ?? [])
-      : computeDetailsSyncedFromAllocations(values.details ?? [], adjustments);
+    // Keep party amounts from the form (user may have edited them after allocation).
+    // Allocations stay at invoice amounts. Header still comes from party Dr/Cr totals.
+    const detailsForSave = values.details ?? [];
     const headerAmounts = _isReversal
       ? { amount: values.amount, local_amount: values.local_amount }
-      : computeHeaderAmountsFromDetails(syncedDetails, false);
+      : computeHeaderAmountsFromDetails(detailsForSave, false);
     const valuesForSave: ReceiptFormValues = {
       ...values,
       adjustments,
-      details: syncedDetails,
+      details: detailsForSave,
       amount: headerAmounts.amount,
       local_amount: headerAmounts.local_amount,
     };
 
     if (!_isReversal) {
-      const detailsChanged = syncedDetails.some((d, i) => {
-        const prev = values.details?.[i];
-        return (
-          prev?.local_amount !== d.local_amount || prev?.amount !== d.amount
-        );
-      });
       const adjustmentsChanged = adjustments.some((a, i) => {
         const prev = values.adjustments?.[i];
         return (
@@ -2324,13 +2324,11 @@ export default function ReceiptCreate({
         );
       });
       if (
-        detailsChanged ||
         adjustmentsChanged ||
         values.amount !== valuesForSave.amount ||
         values.local_amount !== valuesForSave.local_amount
       ) {
         form.setFieldValue("adjustments", adjustments);
-        form.setFieldValue("details", syncedDetails);
         if (valuesForSave.amount !== values.amount) {
           form.setFieldValue("amount", valuesForSave.amount);
         }
@@ -2342,7 +2340,7 @@ export default function ReceiptCreate({
 
     if (!_isReversal && hasAdjustments) {
       const partyLocalTotal =
-        clampLocalAmount(sumDetailLocalAmounts(syncedDetails)) ?? 0;
+        clampLocalAmount(sumDetailLocalAmounts(detailsForSave)) ?? 0;
       const adjLocalTotal =
         clampLocalAmount(sumAdjustmentLocalAmounts(adjustments)) ?? 0;
       const difference =
@@ -3235,7 +3233,7 @@ export default function ReceiptCreate({
                 placeholder="Select type"
                 data={RECEIPT_TYPE_OPTIONS}
                 value={form.values.type}
-                onChange={(v) => form.setFieldValue("type", v ?? "CASH")}
+                onChange={(v) => form.setFieldValue("type", v ?? "NEFT")}
                 searchable
                 withAsterisk
                 error={form.errors.type}
@@ -3801,9 +3799,10 @@ export default function ReceiptCreate({
                                     form.values.adjustments ?? [],
                                   )
                                 : [];
+                              // Keep typed Amount; recalc party local even when allocations exist.
                               if (matchingAllocations.length > 0) {
-                                syncPartyDetailsFromAllocations();
-                                return;
+                                userEditedPartyAmountIdxRef.current.add(idx);
+                                skipPartyLocalFromAmountRef.current = true;
                               }
                               form.setFieldValue(
                                 `details.${idx}.amount`,

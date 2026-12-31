@@ -890,7 +890,7 @@ export default function OverseasReceiptCreate({
   const form = useForm<ReceiptFormValues>({
     initialValues: {
       daybook_id: "",
-      type: "CASH",
+      type: "NEFT",
       date: new Date(),
       currency: OVERSEAS_DEFAULT_CURRENCY,
       roe: 1,
@@ -1145,7 +1145,7 @@ export default function OverseasReceiptCreate({
         : receiptFromState.day_book_id != null
           ? String(receiptFromState.day_book_id)
           : "",
-      type: (receiptFromState.type ?? "CASH").toString().trim(),
+      type: (receiptFromState.type ?? "NEFT").toString().trim(),
       date: dateVal ?? new Date(),
       currency: (receiptFromState.currency_code ?? OVERSEAS_DEFAULT_CURRENCY)
         .toString()
@@ -1377,7 +1377,7 @@ export default function OverseasReceiptCreate({
     }
   };
 
-  // When Amount or ROE change: Local Amount = Amount * ROE (always use ROE when available)
+  // When Amount or ROE change: Local Amount = Amount * ROE, including when allocations are selected.
   const detailsSnapshotForLocal = form.values.details
     .map(
       (r) =>
@@ -1389,13 +1389,6 @@ export default function OverseasReceiptCreate({
     if (_isReversal) return;
     form.values.details.forEach((row, idx) => {
       if (isDetailTdsRow(row)) return;
-      if (
-        isPrimaryPartyRowForAllocations(form.values.details, idx) &&
-        getMatchingAllocationsForParty(row, form.values.adjustments ?? [])
-          .length > 0
-      ) {
-        return;
-      }
       const local = partyLineLocalFromAmount(row.amount, row.roe);
       if (form.values.details[idx].local_amount !== local) {
         form.setFieldValue(`details.${idx}.local_amount`, local);
@@ -1781,7 +1774,7 @@ export default function OverseasReceiptCreate({
       ...(isEdit ? { id: saveResponse!.id } : {}),
       date: formatDateDDMMYYYY(values.date),
       day_book_id: dayBookId,
-      type: (values.type ?? "CASH").toString().toUpperCase(),
+      type: (values.type ?? "NEFT").toString().toUpperCase(),
       currency_id: currencyId,
       roe: parseRoeForPayload(values.roe) ?? 0,
       amount: values.amount ?? 0,
@@ -1864,7 +1857,7 @@ export default function OverseasReceiptCreate({
       receipt_no: receiptNo,
       status,
       day_book_id: dayBookId,
-      type: (values.type ?? "CASH").toString().toUpperCase(),
+      type: (values.type ?? "NEFT").toString().toUpperCase(),
       currency_id: currencyId,
       roe: parseRoeForPayload(values.roe) ?? 0,
       amount: values.amount ?? 0,
@@ -2937,7 +2930,7 @@ export default function OverseasReceiptCreate({
                 placeholder="Select type"
                 data={RECEIPT_TYPE_OPTIONS}
                 value={form.values.type}
-                onChange={(v) => form.setFieldValue("type", v ?? "CASH")}
+                onChange={(v) => form.setFieldValue("type", v ?? "NEFT")}
                 searchable
                 withAsterisk
                 error={form.errors.type}
@@ -3442,7 +3435,7 @@ export default function OverseasReceiptCreate({
                                 `details.${idx}.amount`,
                                 newAmount,
                               );
-                              // TDS: keep API values on load; when amount changes, local = amount × ROE.
+                              // Recalc party local even when allocations are selected.
                               form.setFieldValue(
                                 `details.${idx}.local_amount`,
                                 partyLineLocalFromAmount(

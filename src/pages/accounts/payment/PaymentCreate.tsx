@@ -1076,7 +1076,7 @@ export default function PaymentCreate({
   const form = useForm<PaymentFormValues>({
     initialValues: {
       daybook_id: "",
-      type: "CASH",
+      type: "NEFT",
       date: new Date(),
       currency: localCurrency,
       roe: 1,
@@ -1375,7 +1375,7 @@ export default function PaymentCreate({
         : paymentFromState.day_book_id != null
           ? String(paymentFromState.day_book_id)
           : "",
-      type: (paymentFromState.type ?? "CASH").toString().trim(),
+      type: (paymentFromState.type ?? "NEFT").toString().trim(),
       date: dateVal ?? new Date(),
       currency: (paymentFromState.currency_code ?? localCurrency)
         .toString()
@@ -1661,7 +1661,9 @@ export default function PaymentCreate({
         ? computePaymentHeaderFromDetails(nextDetails, form.values.roe)
         : null;
 
-    skipPartyLocalFromAmountRef.current = true;
+    if (nextDetails !== details) {
+      skipPartyLocalFromAmountRef.current = true;
+    }
     if (header) {
       skipHeaderSyncFromPartyRef.current = true;
       if (options?.adjustmentsAlreadySet) {
@@ -2127,7 +2129,7 @@ export default function PaymentCreate({
       ...(isEdit ? { id: saveResponse!.id } : {}),
       date: formatDateDDMMYYYY(values.date),
       day_book_id: dayBookId,
-      type: (values.type ?? "CASH").toString().toUpperCase(),
+      type: (values.type ?? "NEFT").toString().toUpperCase(),
       currency_id: currencyId,
       roe: parseRoeForPayload(values.roe) ?? 0,
       amount: clampAmount(values.amount) ?? 0,
@@ -2211,7 +2213,7 @@ export default function PaymentCreate({
       payment_no: paymentNo,
       date: formatDateDDMMYYYY(values.date),
       day_book_id: dayBookId,
-      type: (values.type ?? "CASH").toString().toUpperCase(),
+      type: (values.type ?? "NEFT").toString().toUpperCase(),
       currency_id: currencyId,
       roe: parseRoeForPayload(values.roe) ?? 0,
       account_code: (source?.account_code ?? "").toString(),
@@ -3336,7 +3338,7 @@ export default function PaymentCreate({
                 placeholder="Select type"
                 data={PAYMENT_TYPE_OPTIONS}
                 value={form.values.type}
-                onChange={(v) => form.setFieldValue("type", v ?? "CASH")}
+                onChange={(v) => form.setFieldValue("type", v ?? "NEFT")}
                 searchable
                 withAsterisk
                 error={form.errors.type}
@@ -3806,22 +3808,24 @@ export default function PaymentCreate({
                                 clampAmount(
                                   typeof v === "string" ? parseFloat(v) : v,
                                 ) ?? null;
+                              // User Amount edit must recalc Local Amount even after allocation sync.
+                              skipPartyLocalFromAmountRef.current = false;
                               form.setFieldValue(
                                 `details.${idx}.amount`,
                                 newAmount,
                               );
                               const roeVal = form.values.details[idx]?.roe ?? 1;
-                              if (
+                              const local =
                                 newAmount != null &&
                                 Number.isFinite(newAmount) &&
                                 roeVal != null &&
                                 Number.isFinite(roeVal)
-                              ) {
-                                form.setFieldValue(
-                                  `details.${idx}.local_amount`,
-                                  clampLocalAmount(newAmount * roeVal),
-                                );
-                              }
+                                  ? clampLocalAmount(newAmount * roeVal)
+                                  : null;
+                              form.setFieldValue(
+                                `details.${idx}.local_amount`,
+                                local,
+                              );
                             }}
                             decimalScale={currencyAmountDecimalScale}
                             max={AMOUNT_MAX}
