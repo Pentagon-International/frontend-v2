@@ -68,10 +68,10 @@ const schema = yup.object().shape({
   service_id: yup.string().required("Service name is required"),
   revenue_gl_id: yup.string().required("Revenue GL name is required"),
   cost_gl_id: yup.string().required("Cost GL name is required"),
-  neutral_gl_id: yup.string().required("Neutral GL name is required"),
-  revenue_sl_id: yup.string().required("Revenue SL name is required"),
-  cost_sl_id: yup.string().required("Cost SL name is required"),
-  neutral_sl_id: yup.string().required("Neutral SL name is required"),
+  neutral_gl_id: yup.string().nullable(),
+  revenue_sl_id: yup.string().nullable(),
+  cost_sl_id: yup.string().nullable(),
+  neutral_sl_id: yup.string().nullable(),
 });
 
 export default function GLChargeMappingCreate() {
@@ -134,10 +134,10 @@ export default function GLChargeMappingCreate() {
         service_id: Number(values.service_id) || 0,
         revenue_gl_id: Number(values.revenue_gl_id) || 0,
         cost_gl_id: Number(values.cost_gl_id) || 0,
-        neutral_gl_id: Number(values.neutral_gl_id) || 0,
-        revenue_sl_id: Number(values.revenue_sl_id) || 0,
-        cost_sl_id: Number(values.cost_sl_id) || 0,
-        neutral_sl_id: Number(values.neutral_sl_id) || 0,
+        neutral_gl_id: values.neutral_gl_id ? Number(values.neutral_gl_id) : null,
+        revenue_sl_id: values.revenue_sl_id ? Number(values.revenue_sl_id) : null,
+        cost_sl_id: values.cost_sl_id ? Number(values.cost_sl_id) : null,
+        neutral_sl_id: values.neutral_sl_id ? Number(values.neutral_sl_id) : null,
       };
 
       if (isEditMode && editData?.id != null) {
@@ -383,7 +383,6 @@ export default function GLChargeMappingCreate() {
                     displayValue={form.values.neutral_gl_id ? editData?.neutral_gl_name : undefined}
                     onChange={(value) => form.setFieldValue("neutral_gl_id", value ?? "")}
                     minSearchLength={2}
-                    withAsterisk
                     dropdownZIndex={100}
                     styles={commonInputStyles}
                     error={form.errors.neutral_gl_id}
@@ -404,7 +403,6 @@ export default function GLChargeMappingCreate() {
                     displayValue={form.values.revenue_sl_id ? editData?.revenue_sl_name : undefined}
                     onChange={(value) => form.setFieldValue("revenue_sl_id", value ?? "")}
                     minSearchLength={2}
-                    withAsterisk
                     dropdownZIndex={100}
                     styles={commonInputStyles}
                     error={form.errors.revenue_sl_id}
@@ -425,7 +423,6 @@ export default function GLChargeMappingCreate() {
                     displayValue={form.values.cost_sl_id ? editData?.cost_sl_name : undefined}
                     onChange={(value) => form.setFieldValue("cost_sl_id", value ?? "")}
                     minSearchLength={2}
-                    withAsterisk
                     dropdownZIndex={100}
                     styles={commonInputStyles}
                     error={form.errors.cost_sl_id}
@@ -446,7 +443,6 @@ export default function GLChargeMappingCreate() {
                     displayValue={form.values.neutral_sl_id ? editData?.neutral_sl_name : undefined}
                     onChange={(value) => form.setFieldValue("neutral_sl_id", value ?? "")}
                     minSearchLength={2}
-                    withAsterisk
                     dropdownZIndex={100}
                     styles={commonInputStyles}
                     error={form.errors.neutral_sl_id}
